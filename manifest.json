@@ -1,6 +1,6 @@
 {
   "plugin_id": "silo.attmonk.xtream",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "supported_platforms": [
