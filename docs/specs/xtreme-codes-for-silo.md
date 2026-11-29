@@ -112,9 +112,12 @@ recordings page, or Events tab, and Dispatcharr features are excluded.
 - Playback must flow through provider-bound Playback Gateway routes. Normal
   Catalog, status, and UI responses may not include provider stream URLs,
   usernames, or passwords.
-- Whether the final gateway redirects, streams, or uses another SDK-supported
-  response mechanism is deliberately deferred until the SDK capability
-  contract is verified. No generic arbitrary-URL proxy is allowed.
+- Every stream type is relayed: live channels, catch-up, movies and episodes
+  play through the shared media session (file sessions for movies and
+  episodes), so no provider URL reaches the browser. The gateway never
+  redirects to a URL that carries credentials and has no setting that allows
+  it; a credential-free URL may still redirect. No generic arbitrary-URL proxy
+  is allowed.
 - By default the plugin uses one shared administrator-configured account. Users
   bring their own credentials only when the administrator enables per-user
   providers. The plugin has no visibility into connections made outside
@@ -232,9 +235,8 @@ recordings page, or Events tab, and Dispatcharr features are excluded.
 
 - The in-memory Catalog is intentionally disposable. After a process restart,
   the plugin refreshes from its configured Source Mode.
-- Provider playback URLs may contain sensitive upstream credentials. Their
-  unavoidable exposure characteristics under the verified SDK response model
-  must be documented honestly; the UI must not imply stronger protection than
-  the SDK can provide.
+- Provider playback URLs contain sensitive upstream credentials. They are
+  built and fetched on the server only. They do not appear in any response,
+  `Location` header, log or error, and the UI offers no way to expose them.
 - The local Wayfinder map and ticket plan remain planning artifacts. This spec
   is the implementation source of truth for the tickets.

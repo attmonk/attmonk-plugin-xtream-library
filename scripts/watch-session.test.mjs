@@ -90,7 +90,7 @@ test('a live multiview tile keeps its session', async () => {
 });
 
 
-test('automatic live rewind uses managed playback with the existing watch lease even when direct credentials are disabled', async () => {
+test('automatic live rewind uses managed playback with the existing watch lease', async () => {
   const sources = [];
   const ctx = vm.createContext({
     URL, window: {location: {href: 'https://silo.example/api/v2/plugin-content/plugins/18/xtream'}},
@@ -100,7 +100,6 @@ test('automatic live rewind uses managed playback with the existing watch lease 
     liveRewindEnabled: () => true, isRewindableChannel: () => false,
     async startWatch() { return {id: 'watch-1'}; },
     browserStreamURL: (channel, id) => '/xtream/stream?channel_id=' + channel.id + '&session_id=' + id,
-    adminSettings: () => ({allowDirectProviderURLs: false}),
     coreFetch: async () => { throw new Error('live channels must not probe the legacy stream route'); },
     setVideoSource: (url, options) => sources.push({url, options}),
     async getJSON() { return {programs: []}; }, byId: () => null,
@@ -108,7 +107,7 @@ test('automatic live rewind uses managed playback with the existing watch lease 
     showPlayerError: message => assert.fail(message),
     capturePlayerReturnContext() {}
   });
-  vm.runInContext(['playChannel', 'showStreamBlockedIfNeeded', 'streamBlockedMessage'].map(name => topLevelFunction(app, name)).join('\n'), ctx);
+  vm.runInContext(['playChannel'].map(name => topLevelFunction(app, name)).join('\n'), ctx);
   await ctx.playChannel({id:'news', streamFormat:'ts'});
   assert.equal(sources.length, 1);
   const url = new URL(sources[0].url, 'https://silo.example');

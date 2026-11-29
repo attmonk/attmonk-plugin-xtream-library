@@ -16,7 +16,9 @@ function attachSharedVideoSource(video, url, options) {
         if(source.mode==="rewind"||source.rewind){state.timeShiftSession={ready:true,shared:true};video.controls=true;clearInterval(state.timeShiftTimelineTimer);state.timeShiftTimelineTimer=setInterval(updateTimeShiftUI,1000);}
         updateAudioMenu();updateSubtitlesButton();
       }}
-    });attachment.manager=manager;manager.play(channel,mode);
+    });attachment.manager=manager;
+    // Movies and episodes are file sessions; everything else is a live or catch-up stream.
+    if(mode==="file")manager.playFile(channel);else manager.play(channel,mode);
   }).catch(function(error){if(!attachment.cancelled&&options&&options.onFatal)options.onFatal(error);});
   return attachment;
 }
@@ -507,8 +509,12 @@ function handlePlaybackFatalError(error) {
     showPlayerError("Playback authorization expired. Try again to reopen the channel.");
     return;
   }
-  if (status === 409 && onDemandPlaying()) {
-    showPlayerError("This can't play right now. Its catch-up window may have ended, or every provider connection is in use.");
+  if (onDemandPlaying() && status === 409) {
+    showPlayerError("This can't play right now. It may no longer be available, or every provider connection is in use.");
+    return;
+  }
+  if (onDemandPlaying() && !status && error && error.message) {
+    showPlayerError(String(error.message));
     return;
   }
   if (status === 409) {
@@ -528,33 +534,6 @@ function showPlayerToast(message, durationMs) {
   toast.classList.add("show");
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(function() { toast.classList.remove("show"); }, durationMs || 2400);
-}
-// With "Allow direct provider URLs" off, the gateway answers credentialed
-// non-HLS movie and series streams with 422 {"code":"stream_requires_hls"}.
-// Media elements cannot read that body, so probe the gateway first;
-// redirect: "manual" never follows to the provider.
-async function streamBlockedMessage(url, format) {
-  // Anything played from a channel_id (live and catch-up) goes through the media session, never this gateway.
-  if (/\/(dispatcharr|xtream)\/stream\?/.test(url) && new URL(url, window.location.href).searchParams.has("channel_id")) return "";
-  if (format === "hls" || adminSettings().allowDirectProviderURLs !== false) return "";
-  try {
-    const response = await coreFetch(url, { redirect: "manual", headers: { accept: "application/json" } });
-    if (response.status !== 422) {
-      if (response.body && response.body.cancel) response.body.cancel().catch(function() {});
-      return "";
-    }
-    const payload = await response.json().catch(function() { return {}; });
-    if (!payload || payload.code !== "stream_requires_hls") return "";
-    return String(payload.error || "This movie or series can only play when the provider serves HLS.");
-  } catch (_) {
-    return "";
-  }
-}
-async function showStreamBlockedIfNeeded(url, format) {
-  const message = await streamBlockedMessage(url, format);
-  if (!message) return false;
-  showPlayerError(message);
-  return true;
 }
 function fullscreenElement() {
   return document.fullscreenElement || document.webkitFullscreenElement || null;
@@ -605,7 +584,8 @@ function setVideoSource(url, options) {
   const video = byId("player");
   if (!video) return;
   const rewindable = !!(options && options.rewindable);
-  video.controls = rewindable;
+  // Movies, episodes and catch-up seek with the native controls.
+  video.controls = rewindable || onDemandPlaying();
   applyVolumeToVideo();
   state.selectedAudioTrack = 0;
   state.selectedTextTrack = -1;

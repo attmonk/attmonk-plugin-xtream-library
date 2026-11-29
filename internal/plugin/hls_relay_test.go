@@ -211,7 +211,7 @@ func TestStreamURLExposesSecrets(t *testing.T) {
 	}
 }
 
-func directURLTestServer(t *testing.T, allowDirect *bool, baseURL string) *HTTPRoutesServer {
+func providerRouteTestServer(t *testing.T, baseURL string) *HTTPRoutesServer {
 	t.Helper()
 	store := cache.NewStore()
 	store.Replace(cache.Snapshot{Catalog: model.CatalogState{
@@ -219,9 +219,6 @@ func directURLTestServer(t *testing.T, allowDirect *bool, baseURL string) *HTTPR
 		Channels: []model.Channel{{ID: "xtream:1001", Name: "News HD", Catchup: true, CatchupMins: 120}},
 		Content:  model.ContentState{VODItems: []model.VODItem{{ID: "vod:2001", Name: "Movie", Container: "mp4"}}},
 	}})
-	if allowDirect != nil {
-		store.SetAdminSettings([]byte(fmt.Sprintf(`{"allowDirectProviderURLs":%t}`, *allowDirect)))
-	}
 	server := NewHTTPRoutesServerWithSettings(store, func() config.Settings {
 		return config.Settings{SourceMode: config.SourceModeXtream, XtreamBaseURL: baseURL, XtreamUsername: "demo", XtreamPassword: "secret", XtreamLiveFormat: "ts", ChannelRefreshH: 24, EPGRefreshH: 24}
 	})
@@ -229,7 +226,7 @@ func directURLTestServer(t *testing.T, allowDirect *bool, baseURL string) *HTTPR
 	return server
 }
 
-func directURLRouteRequests() map[string]*pluginv1.HandleHTTPRequest {
+func providerRouteRequests() map[string]*pluginv1.HandleHTTPRequest {
 	live, _ := structpb.NewStruct(map[string]any{"channel_id": "xtream:1001"})
 	vod, _ := structpb.NewStruct(map[string]any{"item_id": "vod:2001"})
 	catchup, _ := structpb.NewStruct(map[string]any{"channel_id": "xtream:1001", "start_unix": "1767225600", "end_unix": "1767229200"})
@@ -240,55 +237,34 @@ func directURLRouteRequests() map[string]*pluginv1.HandleHTTPRequest {
 	}
 }
 
-func TestDirectProviderURLsSettingGatesCredentialedMoviesAndSeriesOnly(t *testing.T) {
+// Every stream type is relayed: a credentialed URL that is not HLS is never
+// handed to the browser, for any route.
+func TestProviderRoutesNeverRedirectToCredentialedURLs(t *testing.T) {
 	t.Parallel()
 
-	on, off := true, false
-	for name, allow := range map[string]*bool{"default": nil, "on": &on, "off": &off} {
-		server := directURLTestServer(t, allow, "https://provider.example.com")
-		for kind, request := range directURLRouteRequests() {
-			response, err := server.Handle(context.Background(), request)
-			if err != nil {
-				t.Fatalf("%s/%s: %v", name, kind, err)
-			}
-			body := string(response.GetBody())
-			if kind != "vod" {
-				// Live TS and catch-up never redirect to the provider, whatever the setting.
-				if response.GetStatusCode() != http.StatusUnprocessableEntity || response.GetHeaders()["location"] != "" ||
-					strings.Contains(body, "secret") || !strings.Contains(body, `"code":"stream_requires_relay"`) {
-					t.Fatalf("%s/%s: expected relay-only 422, got %d %v %s", name, kind, response.GetStatusCode(), response.GetHeaders(), body)
-				}
-				continue
-			}
-			if allow == nil || *allow {
-				if response.GetStatusCode() != http.StatusFound || !strings.Contains(response.GetHeaders()["location"], "/demo/secret/") {
-					t.Fatalf("%s/%s: expected credentialed redirect, got %d %v", name, kind, response.GetStatusCode(), response.GetHeaders())
-				}
-				continue
-			}
-			if response.GetStatusCode() != http.StatusUnprocessableEntity || response.GetHeaders()["location"] != "" {
-				t.Fatalf("%s/%s: expected 422, got %d %v", name, kind, response.GetStatusCode(), response.GetHeaders())
-			}
-			if strings.Contains(body, "secret") || !strings.Contains(body, `"code":"stream_requires_hls"`) || !strings.Contains(body, `"ok":false`) {
-				t.Fatalf("%s/%s: unexpected 422 body %s", name, kind, body)
-			}
-		}
-		// Episodes resolve through get_series_info; the final step is shared.
-		episode, err := server.serveProviderStream(context.Background(), "https://provider.example.com/series/demo/secret/3001.mkv", &pluginv1.HandleHTTPRequest{Method: http.MethodGet})
+	server := providerRouteTestServer(t, "https://provider.example.com")
+	for kind, request := range providerRouteRequests() {
+		response, err := server.Handle(context.Background(), request)
 		if err != nil {
-			t.Fatalf("%s/episode: %v", name, err)
+			t.Fatalf("%s: %v", kind, err)
 		}
-		want := http.StatusFound
-		if allow != nil && !*allow {
-			want = http.StatusUnprocessableEntity
+		body := string(response.GetBody())
+		if response.GetStatusCode() != http.StatusUnprocessableEntity || response.GetHeaders()["location"] != "" ||
+			strings.Contains(body, "secret") || strings.Contains(body, "provider.example.com") || !strings.Contains(body, `"code":"stream_requires_relay"`) {
+			t.Fatalf("%s: expected relay-only 422, got %d %v %s", kind, response.GetStatusCode(), response.GetHeaders(), body)
 		}
-		if episode.GetStatusCode() != int32(want) {
-			t.Fatalf("%s/episode: expected %d, got %d", name, want, episode.GetStatusCode())
-		}
+	}
+	// Episodes resolve through get_series_info; the final step is shared.
+	episode, err := server.serveProviderStream(context.Background(), "https://provider.example.com/series/demo/secret/3001.mkv", &pluginv1.HandleHTTPRequest{Method: http.MethodGet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if episode.GetStatusCode() != http.StatusUnprocessableEntity || episode.GetHeaders()["location"] != "" {
+		t.Fatalf("episode: expected 422 without a redirect, got %d %v", episode.GetStatusCode(), episode.GetHeaders())
 	}
 }
 
-func TestDirectProviderURLsSettingNeverBlocksHLSOrCredentialFreeURLs(t *testing.T) {
+func TestProviderRoutesStillRelayHLSAndRedirectCredentialFreeURLs(t *testing.T) {
 	t.Parallel()
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -297,29 +273,14 @@ func TestDirectProviderURLsSettingNeverBlocksHLSOrCredentialFreeURLs(t *testing.
 	}))
 	defer upstream.Close()
 
-	off := false
-	server := directURLTestServer(t, &off, upstream.URL)
+	server := providerRouteTestServer(t, upstream.URL)
 	request := &pluginv1.HandleHTTPRequest{Method: http.MethodGet}
 	hls, err := server.serveProviderStream(context.Background(), upstream.URL+"/movie/demo/secret/2001.m3u8", request)
 	if err != nil || hls.GetStatusCode() != http.StatusOK || len(relayLines(hls.GetBody())) != 1 {
-		t.Fatalf("credentialed HLS must be relayed with the setting off, got %d %q %v", hls.GetStatusCode(), hls.GetBody(), err)
+		t.Fatalf("credentialed HLS must be relayed, got %d %q %v", hls.GetStatusCode(), hls.GetBody(), err)
 	}
 	open, err := server.serveProviderStream(context.Background(), "https://cdn.example.com/public/movie.mp4", request)
 	if err != nil || open.GetStatusCode() != http.StatusFound {
 		t.Fatalf("credential-free URL should redirect, got %d %v", open.GetStatusCode(), err)
-	}
-}
-
-func TestDirectProviderURLsSettingDefaultsOn(t *testing.T) {
-	t.Parallel()
-
-	if got := normalizeAdminSettingsPayload(map[string]any{})[allowDirectProviderURLsKey]; got != true {
-		t.Fatalf("expected default true, got %#v", got)
-	}
-	if got := normalizeAdminSettingsPayload(map[string]any{allowDirectProviderURLsKey: false})[allowDirectProviderURLsKey]; got != false {
-		t.Fatalf("expected explicit false to persist, got %#v", got)
-	}
-	if !NewHTTPRoutesServer(cache.NewStore()).directProviderURLsAllowed() {
-		t.Fatal("expected direct provider URLs to be allowed without saved settings")
 	}
 }

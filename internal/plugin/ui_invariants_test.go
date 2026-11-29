@@ -399,3 +399,57 @@ func TestUIDoesNotCallRetiredDispatcharrRoutes(t *testing.T) {
 		t.Fatal("expected to check UI files")
 	}
 }
+
+// Every stream type is relayed, so the browser has no setting, banner or probe
+// for provider URLs. This reads the UI source files directly so a leftover in
+// any one of them (including CSS and the page shell) fails.
+func TestUIHasNoDirectProviderURLLeftovers(t *testing.T) {
+	t.Parallel()
+	entries, err := os.ReadDir("ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := []string{
+		"allowDirectProviderURLs", "directURLBannerPending", "direct-url-banner", "direct-url-review", "direct-url-dismiss",
+		"DirectURLBanner", "reviewDirectURLSetting", "dismissDirectURLBanner", "stream_requires_hls",
+		"streamBlockedMessage", "showStreamBlockedIfNeeded", "Allow direct provider URLs", "Playback privacy",
+	}
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("ui", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked++
+		for _, word := range retired {
+			if strings.Contains(string(data), word) {
+				t.Errorf("ui/%s still mentions %q", entry.Name(), word)
+			}
+		}
+	}
+	if checked < 10 {
+		t.Fatalf("expected to scan the UI sources, only found %d files", checked)
+	}
+}
+
+// Movies and episodes play through a file session of the shared media player,
+// and the browser never builds a /vod/stream or /episode/stream URL.
+func TestUIPlaysMoviesAndEpisodesThroughTheFileRelay(t *testing.T) {
+	t.Parallel()
+	script := playerAppJavaScript()
+	for _, want := range []string{"movieGatewayURL(", "episodeGatewayURL(", "media_mode=file", "playFile("} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the UI must use %q to play movies and episodes", want)
+		}
+	}
+	// The server routes are only a fallback for titles the file relay can't carry (HLS, and
+	// Dispatcharr-mode titles); the routes themselves never redirect to a credentialed URL.
+	for _, want := range []string{"moviePlaybackURL(", "episodePlaybackURL(", `!== "m3u8"`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the UI must choose the file relay first: missing %q", want)
+		}
+	}
+}

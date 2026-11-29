@@ -282,7 +282,7 @@ function renderAdminPage() {
   renderAdminTopbarActions();
   const shell = document.querySelector(".shell");
   if (shell) shell.classList.remove("is-admin-manager");
-  byId("view").innerHTML = "<div class=\"settings-stack\">" + renderDirectURLBanner() + (state.adminTab === "sources" ? renderAdminSourcesTab() : renderAdminSettingsTab()) + "</div>";
+  byId("view").innerHTML = "<div class=\"settings-stack\">" + (state.adminTab === "sources" ? renderAdminSourcesTab() : renderAdminSettingsTab()) + "</div>";
   if (state.adminTab === "sources") return;
   if (state.adminTab === "settings") {
     renderAdminCategorySettings();
@@ -306,31 +306,6 @@ function renderAdminTopbarActions() {
   const dirty = adminSettingsDirty();
   const saving = state.adminSaveStatus === "saving";
   root.innerHTML = "<button class=\"admin-save\" data-admin-settings-action=\"save\"" + ((!dirty || saving) ? " disabled" : "") + ">Save</button><button class=\"admin-discard\" data-admin-settings-action=\"discard\"" + ((!dirty || saving) ? " disabled" : "") + ">Discard</button>";
-}
-// Shown once to installs upgraded with direct provider URLs still on (D-L5), until any admin dismisses it.
-function renderDirectURLBanner() {
-  if (adminSettings().directURLBannerPending !== true || adminSettings().allowDirectProviderURLs === false) return "";
-  return '<section class="settings-card direct-url-banner" role="region" aria-labelledby="direct-url-banner-title"><div class="settings-card-head"><div><h2 id="direct-url-banner-title">Viewers can see your provider password</h2><p>"Allow direct provider URLs" is still on from before this update. Movies and series send the provider address, including the account username and password, to each viewer&#39;s browser. New installs start with it off. Turn it off unless your viewers need to play movies or series that the provider doesn&#39;t serve as HLS.</p></div></div><div class="settings-inline-actions"><button class="admin-primary-action" type="button" data-direct-url-review>Review the setting</button><button class="admin-outline-action" type="button" data-direct-url-dismiss>Dismiss</button></div></section>';
-}
-function reviewDirectURLSetting() {
-  setAdminTab("settings");
-  const input = document.querySelector('[data-admin-category-field="allowDirectProviderURLs"]');
-  if (!input) return;
-  input.scrollIntoView({ block: "center" });
-  input.focus();
-}
-function dismissDirectURLBanner() {
-  postJSON("/dispatcharr/api/admin-settings/direct-url-banner", {}).then(function() {
-    state.adminCategorySettings = Object.assign({}, state.adminCategorySettings || {}, { directURLBannerPending: false });
-    if (state.savedAdminCategorySettings) state.savedAdminCategorySettings.directURLBannerPending = false;
-    if (state.view !== "admin") return;
-    renderAdminPage();
-    // The button that had focus is gone; keep keyboard users on the admin tabs.
-    const tab = document.querySelector("[data-admin-tab].active") || document.querySelector("[data-admin-tab]");
-    if (tab) tab.focus();
-  }).catch(function() {
-    showAppToast("Could not dismiss the notice. Try again.");
-  });
 }
 function setAdminTab(tab) {
   state.adminTab = tab === "settings" ? "settings" : "sources";
@@ -599,7 +574,6 @@ function handleAdminSourceAction(action, sourceID, trigger) {
 function renderAdminSettingsTab() {
   return ""
     + '<div class="settings-card"><div class="settings-card-head"><div><h2>Provider accounts</h2><p>Choose whether everyone shares the sources on the Sources tab, or each user brings their own.</p></div></div><label class="settings-row"><span><strong>Users add their own providers</strong><small>Each user enters their own Xtream Codes server and credentials in Settings and gets their own channels and guide. Users without a provider see nothing; shared sources are not used. Admins cannot view or use anyone&#39;s credentials.</small></span><input type="checkbox" data-admin-category-field="userSourcesEnabled"' + (adminSettings().userSourcesEnabled === true ? ' checked' : '') + '></label></div>'
-    + '<div class="settings-card"><div class="settings-card-head"><div><h2>Playback privacy</h2><p>Choose whether streams that cannot be relayed may expose provider credentials.</p></div></div><label class="settings-row"><span><strong>Allow direct provider URLs</strong><small>Movie and series files can&#39;t be relayed through Silo, so playback sends the provider URL, including your account credentials, to the viewer&#39;s browser. Turn off to block movies and series unless the provider serves HLS.</small></span><input type="checkbox" data-admin-category-field="allowDirectProviderURLs"' + (adminSettings().allowDirectProviderURLs !== false ? ' checked' : '') + '></label></div>'
     + '<div class="settings-card"><div class="settings-card-head"><div><h2>Sports</h2><p>Live scores and matched coverage. Replays come only from provider REPLAY channels.</p></div></div><label class="settings-row"><span><strong>Enable Sports</strong><small>Show Sports browsing and team follows.</small></span><input type="checkbox" data-admin-category-field="sportsEnabled"' + (sportsEnabled() ? ' checked' : '') + '></label></div>'
     + '<div class="settings-card">' + renderAdminSportsGuide(adminSettings()) + '</div>'
     + "<div class=\"settings-card organization-card\"><div class=\"settings-card-head\"><div><h2>Category organization</h2><p>Choose how provider categories become folders in Xtream for Silo.</p></div></div><section class=\"organization-section\"><div id=\"admin-category-settings\" class=\"settings-list\"></div></section><section class=\"organization-section organization-alias-section\"><div class=\"organization-section-head\"><div><h3>Alternate paths</h3><p>Show a provider category in another location without changing the source.</p></div></div><div id=\"admin-category-alias-settings\" class=\"settings-list\"></div></section></div>"

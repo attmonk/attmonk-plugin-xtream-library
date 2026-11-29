@@ -1129,6 +1129,57 @@ function catchupGatewayURL(channelID, startUnix, endUnix) {
   if (duration < 1 || duration > 44640) return "";
   return "/dispatcharr/stream?channel_id=" + encodeURIComponent("catchup:" + channelID + ":" + start + ":" + duration);
 }
+// movieGatewayURL and episodeGatewayURL build the player URL for a movie or an
+// episode. The shared player starts a file session from its channel_id, which
+// here is "vod:<[source:]stream id>" or "episode:<[source:]series id>:<episode id>"
+// (media_mode=file); the server parses it strictly (parseFileMediaInput in
+// file_input.go) and builds the provider URL itself, so no provider URL or
+// credential reaches the browser. Both return "" for input the server would refuse.
+const fileInputSource = /^[A-Za-z0-9_-]{1,64}$/;
+const fileInputNumber = /^[1-9][0-9]{0,17}$/;
+function fileGatewayURL(input) {
+  return "/dispatcharr/stream?channel_id=" + encodeURIComponent(input) + "&media_mode=file";
+}
+// scopedFileID splits "<prefix>[source:]number" into its parts, or returns null.
+function scopedFileID(value, prefix) {
+  value = String(value || "");
+  if (value.indexOf(prefix) !== 0) return null;
+  const parts = value.slice(prefix.length).split(":");
+  if (parts.length > 2) return null;
+  const number = parts[parts.length - 1];
+  const source = parts.length === 2 ? parts[0] : null;
+  if (!fileInputNumber.test(number) || (source !== null && !fileInputSource.test(source))) return null;
+  return { source: source || "", number: number };
+}
+function movieGatewayURL(itemID) {
+  const movie = scopedFileID(itemID, "vod:");
+  if (!movie) return "";
+  return fileGatewayURL("vod:" + (movie.source ? movie.source + ":" : "") + movie.number);
+}
+function episodeGatewayURL(seriesID, episodeID) {
+  const series = scopedFileID(seriesID, "series:");
+  const episode = scopedFileID(episodeID, "episode:");
+  if (!series || !episode || episode.source) return "";
+  return fileGatewayURL("episode:" + (series.source ? series.source + ":" : "") + series.number + ":" + episode.number);
+}
+// Titles the file relay can't carry play through the server routes, which never redirect to a
+// credentialed URL: HLS titles (container m3u8) are relayed, and Dispatcharr-mode titles carry no
+// provider credentials.
+function movieContainer(itemID) {
+  const item = items(state.app && state.app.vod && state.app.vod.items).find(function(entry) { return entry && entry.id === itemID; });
+  return item ? lower(item.container || "") : "";
+}
+function moviePlaybackURL(itemID) {
+  const file = movieGatewayURL(itemID);
+  if (file && movieContainer(itemID) !== "m3u8") return file;
+  return itemID ? "/dispatcharr/vod/stream?item_id=" + encodeURIComponent(itemID) : "";
+}
+function episodePlaybackURL(seriesID, episodeID) {
+  const episode = items(state.seriesDetail && state.seriesDetail.episodes).find(function(entry) { return entry && entry.id === episodeID; });
+  const file = episodeGatewayURL(seriesID, episodeID);
+  if (file && lower((episode && episode.container) || "") !== "m3u8") return file;
+  return seriesID && episodeID ? "/dispatcharr/episode/stream?series_id=" + encodeURIComponent(seriesID) + "&episode_id=" + encodeURIComponent(episodeID) : "";
+}
 async function playOnDemand(title, gatewayURL) {
   if (!gatewayURL) return;
   capturePlayerReturnContext();
@@ -1141,7 +1192,6 @@ async function playOnDemand(title, gatewayURL) {
   render();
   try {
     await ensurePlayerLibraries();
-    if (await showStreamBlockedIfNeeded(route(gatewayURL), "")) return;
     setVideoSource(route(gatewayURL), { format: "" });
   } catch (error) {
     showPlayerError(friendlyError(error, "This title could not be played."));
@@ -2227,7 +2277,6 @@ async function playChannel(channel) {
     return;
   }
   const streamURL = browserStreamURL(channel, watchSession && watchSession.id);
-  if (await showStreamBlockedIfNeeded(streamURL, channel.streamFormat)) return;
   if (timeShiftAttempt !== state.timeShiftAttempt || !state.currentChannel || state.currentChannel.id !== channel.id) return;
   const managedRewind = liveRewindEnabled() && !isRewindableChannel(channel);
   setVideoSource(streamURL + (managedRewind ? "&media_mode=rewind" : ""), { rewindable: isRewindableChannel(channel), format: channel.streamFormat, hlsBufferSeconds: channel.hlsBufferSeconds });
@@ -2557,7 +2606,9 @@ document.addEventListener("click", function(event) {
   const vodPlayback = event.target.closest("[data-vod-playback]");
   if (vodPlayback) {
     event.preventDefault();
-    playOnDemand(vodPlayback.textContent || "On Demand", "/dispatcharr/vod/stream?item_id=" + encodeURIComponent(vodPlayback.getAttribute("data-vod-playback")));
+    const movieURL = moviePlaybackURL(vodPlayback.getAttribute("data-vod-playback"));
+    if (movieURL) playOnDemand(vodPlayback.textContent || "On Demand", movieURL);
+    else showAppToast("This movie could not be started.");
     return;
   }
   const seriesOpen = event.target.closest("[data-series-open]");
@@ -2578,7 +2629,9 @@ document.addEventListener("click", function(event) {
     event.preventDefault();
     const detail = state.seriesDetail || {};
     const episodeID = episodePlayback.getAttribute("data-episode-playback");
-    playOnDemand(episodePlayback.textContent || "Episode", "/dispatcharr/episode/stream?series_id=" + encodeURIComponent(detail.seriesID || "") + "&episode_id=" + encodeURIComponent(episodeID || ""));
+    const episodeURL = episodePlaybackURL(detail.seriesID, episodeID);
+    if (episodeURL) playOnDemand(episodePlayback.textContent || "Episode", episodeURL);
+    else showAppToast("This episode could not be started.");
     return;
   }
   const customGroupAction = event.target.closest("[data-custom-group-action]");
@@ -2643,16 +2696,6 @@ document.addEventListener("click", function(event) {
     event.preventDefault();
     state.adminSourceEditor.liveFormat = sourceFormat.getAttribute("data-source-format") === "ts" ? "ts" : "m3u8";
     rerenderSourceManager();
-    return;
-  }
-  if (event.target.closest("[data-direct-url-review]")) {
-    event.preventDefault();
-    reviewDirectURLSetting();
-    return;
-  }
-  if (event.target.closest("[data-direct-url-dismiss]")) {
-    event.preventDefault();
-    dismissDirectURLBanner();
     return;
   }
   const adminTab = event.target.closest("[data-admin-tab]");

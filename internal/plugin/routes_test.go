@@ -292,7 +292,7 @@ func TestXtreamSeriesInfoRouteRedactsEpisodeTargets(t *testing.T) {
 	}
 }
 
-func TestPlayerScriptUsesRedactedVODAndEpisodeGateways(t *testing.T) {
+func TestPlayerScriptPlaysMoviesAndEpisodesWithoutProviderURLs(t *testing.T) {
 	t.Parallel()
 
 	script := playerAppJavaScript()
@@ -301,7 +301,8 @@ func TestPlayerScriptUsesRedactedVODAndEpisodeGateways(t *testing.T) {
 		`data-series-open`,
 		`/dispatcharr/api/series/info?series_id=`,
 		`data-episode-playback`,
-		`/dispatcharr/episode/stream?series_id=`,
+		`function episodeGatewayURL(seriesID, episodeID)`,
+		`function movieGatewayURL(itemID)`,
 		`function playOnDemand(title, gatewayURL)`,
 	} {
 		if !strings.Contains(script, expected) {
@@ -3515,7 +3516,7 @@ func TestHTTPRoutesServerStreamPreservesBrowserPlaybackQuery(t *testing.T) {
 	}
 }
 
-func TestHTTPRoutesServerVODStreamXtreamRoute(t *testing.T) {
+func TestHTTPRoutesServerVODStreamXtreamRouteRefusesCredentialedURL(t *testing.T) {
 	t.Parallel()
 
 	store := cache.NewStore()
@@ -3543,11 +3544,13 @@ func TestHTTPRoutesServerVODStreamXtreamRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vod stream route: %v", err)
 	}
-	if response.GetStatusCode() != 302 {
-		t.Fatalf("expected 302, got %d", response.GetStatusCode())
+	// The movie URL embeds the account credentials, so the route refuses it
+	// instead of redirecting; the web player gets it through a file session.
+	if response.GetStatusCode() != 422 {
+		t.Fatalf("expected 422, got %d", response.GetStatusCode())
 	}
-	if !strings.Contains(response.GetHeaders()["location"], "/movie/demo/secret/2001.mp4") {
-		t.Fatalf("unexpected location header: %q", response.GetHeaders()["location"])
+	if response.GetHeaders()["location"] != "" || strings.Contains(string(response.GetBody()), "secret") || strings.Contains(string(response.GetBody()), "dispatcharr.example.com") {
+		t.Fatalf("the refusal must carry no redirect or provider detail: %v %s", response.GetHeaders(), response.GetBody())
 	}
 }
 

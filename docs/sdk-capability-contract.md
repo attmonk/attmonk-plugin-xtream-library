@@ -37,5 +37,6 @@ Verified against `github.com/Silo-Server/silo-plugin-sdk` v0.8.1.
 - No per-user upstream credential selection or plugin-enforced stream quota is
   claimed in v1.
 - Provider URLs, usernames, and passwords stay out of normal Catalog, status,
-  and UI payloads. If the verified gateway must redirect the browser upstream,
-  that exposure is documented rather than presented as secret isolation.
+  and UI payloads. Every stream type is relayed through the shared media
+  session, so no provider URL reaches the browser; a route redirects only a URL
+  that carries no credentials.

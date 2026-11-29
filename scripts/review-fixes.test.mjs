@@ -357,18 +357,57 @@ test('catch-up plays through the live media session and never loads the provider
   assert.match(slice('const catchupTarget = event.target.closest("[data-catchup-channel]")', 'const programDetailTarget'), /catchupGatewayURL\(/);
 });
 
-test('provider-URL copy covers movies and series only', () => {
-  for (const [name, text] of [
-    ['setting description', slice('<strong>Allow direct provider URLs</strong>', '</small>')],
-    ['D-L5 banner', topLevelFunction(app, 'renderDirectURLBanner')],
-    ['stream-blocked message', topLevelFunction(app, 'streamBlockedMessage')]
-  ]) {
-    const copy = text.replace(/\/\/.*$/gm, '');
-    assert.doesNotMatch(copy, /live channel|TS live|catch-?up|live TV/i, name + ' must not mention live channels or catch-up');
-    assert.match(copy, /movies|series/i, name + ' should say what the setting covers');
+test('movies and episodes play as file sessions first', () => {
+  const ctx = vm.createContext({encodeURIComponent});
+  vm.runInContext('const fileInputSource = /^[A-Za-z0-9_-]{1,64}$/; const fileInputNumber = /^[1-9][0-9]{0,17}$/;\n'
+    + ['fileGatewayURL', 'scopedFileID', 'movieGatewayURL', 'episodeGatewayURL'].map(name => topLevelFunction(app, name)).join('\n'), ctx);
+  const channelOf = url => new URL(url, 'https://silo.example').searchParams;
+  const movie = ctx.movieGatewayURL('vod:2001');
+  assert.equal(new URL(movie, 'https://silo.example').pathname, '/dispatcharr/stream');
+  assert.equal(channelOf(movie).get('channel_id'), 'vod:2001');
+  assert.equal(channelOf(movie).get('media_mode'), 'file');
+  assert.equal(channelOf(ctx.movieGatewayURL('vod:east_1:2002')).get('channel_id'), 'vod:east_1:2002');
+  assert.equal(channelOf(ctx.episodeGatewayURL('series:501', 'episode:9001')).get('channel_id'), 'episode:501:9001');
+  assert.equal(channelOf(ctx.episodeGatewayURL('series:east_1:501', 'episode:9001')).get('channel_id'), 'episode:east_1:501:9001');
+  assert.equal(channelOf(ctx.episodeGatewayURL('series:501', '9001')).get('channel_id'), null, 'the episode id keeps its prefix');
+  // Input the server would refuse never becomes a URL.
+  for (const bad of ['', 'vod:', 'vod:0', 'vod:-1', 'vod:01', 'vod:1e3', 'vod:a:b:5', 'vod::5', 'xtream:1001', 'series:5', 'vod:2001\n', 'vod:' + '9'.repeat(19), 'vod:x/y:5', null, undefined]) {
+    assert.equal(ctx.movieGatewayURL(bad), '', JSON.stringify(bad));
+  }
+  for (const [series, episode] of [['', 'episode:1'], ['series:5', ''], ['series:0', 'episode:1'], ['series:5', 'episode:0'], ['series:5', 'episode:x:9'], ['vod:5', 'episode:1'], ['series:a:b:5', 'episode:1'], ['series:5', 'episode:5:1']]) {
+    assert.equal(ctx.episodeGatewayURL(series, episode), '', JSON.stringify([series, episode]));
+  }
+  // The click handlers go through the shared player; a title that cannot start says so.
+  assert.match(slice('const vodPlayback = event.target.closest("[data-vod-playback]")', 'const seriesOpen'), /moviePlaybackURL\(/);
+  assert.match(slice('const episodePlayback = event.target.closest("[data-episode-playback]")', 'const customGroupAction'), /episodePlaybackURL\(/);
+  assert.match(read('player.js'), /mode==="file"\)manager\.playFile\(channel\)/, 'the shared player starts file sessions with playFile');
+});
+
+test('no UI source offers or probes provider URLs', () => {
+  for (const name of ['admin.js', 'app.js', 'core.js', 'player.js', 'styles.css', 'page.html']) {
+    assert.doesNotMatch(read(name), /allowDirectProviderURLs|direct-url-banner|directURLBannerPending|streamBlockedMessage|stream_requires_hls/, name);
   }
 });
 
 test('starting a replay or title from inside the player releases the live watch lease first', () => {
   assert.match(topLevelFunction(app, 'playOnDemand'), /stopCurrentWatch\("on_demand"\)/);
+});
+
+test('HLS and Dispatcharr-mode titles fall back to the server routes, which relay or redirect only credential-free URLs', () => {
+  const ctx = vm.createContext({encodeURIComponent, state: {
+    app: { vod: { items: [{ id: 'vod:2001', container: 'mp4' }, { id: 'vod:2003', container: 'M3U8' }, { id: 'movie:7f3c', container: 'mp4' }] } },
+    seriesDetail: { episodes: [{ id: 'episode:9001', container: 'mkv' }, { id: 'episode:9002', container: 'm3u8' }] },
+  }});
+  vm.runInContext('const fileInputSource = /^[A-Za-z0-9_-]{1,64}$/; const fileInputNumber = /^[1-9][0-9]{0,17}$/;\n'
+    + 'function items(value) { return Array.isArray(value) ? value : []; } function lower(value) { return String(value || "").toLowerCase(); }\n'
+    + ['fileGatewayURL', 'scopedFileID', 'movieGatewayURL', 'episodeGatewayURL', 'movieContainer', 'moviePlaybackURL', 'episodePlaybackURL'].map(name => topLevelFunction(app, name)).join('\n'), ctx);
+  const path = url => new URL(url, 'https://silo.example');
+  assert.equal(path(ctx.moviePlaybackURL('vod:2001')).searchParams.get('media_mode'), 'file');
+  assert.equal(path(ctx.moviePlaybackURL('vod:2003')).pathname, '/dispatcharr/vod/stream', 'an HLS movie uses the relaying route');
+  assert.equal(path(ctx.moviePlaybackURL('movie:7f3c')).searchParams.get('item_id'), 'movie:7f3c', 'a Dispatcharr-mode movie uses the route');
+  assert.equal(path(ctx.episodePlaybackURL('series:501', 'episode:9001')).searchParams.get('media_mode'), 'file');
+  const hlsEpisode = path(ctx.episodePlaybackURL('series:501', 'episode:9002'));
+  assert.equal(hlsEpisode.pathname, '/dispatcharr/episode/stream');
+  assert.equal(hlsEpisode.searchParams.get('episode_id'), 'episode:9002');
+  assert.equal(ctx.moviePlaybackURL(''), '');
 });

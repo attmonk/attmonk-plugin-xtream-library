@@ -109,6 +109,35 @@ func normalizeAdminSettingsJSON(data []byte) (json.RawMessage, error) {
 	return json.RawMessage(encoded), nil
 }
 
+// retiredAdminSettingKeys are saved settings that no version reads any more:
+// every stream is relayed, so there is no switch for handing provider URLs to
+// the browser. An old settings file may still hold them; normalization leaves
+// them out and withoutRetiredAdminSettings strips them from settings that were
+// not normalized (Silo's own copy).
+var retiredAdminSettingKeys = []string{"allowDirectProviderURLs", "directURLBannerPending"}
+
+func withoutRetiredAdminSettings(settings json.RawMessage) json.RawMessage {
+	var saved map[string]json.RawMessage
+	if json.Unmarshal(settings, &saved) != nil {
+		return settings
+	}
+	found := false
+	for _, key := range retiredAdminSettingKeys {
+		if _, ok := saved[key]; ok {
+			delete(saved, key)
+			found = true
+		}
+	}
+	if !found {
+		return settings
+	}
+	cleaned, err := json.Marshal(saved)
+	if err != nil {
+		return settings
+	}
+	return cleaned
+}
+
 func normalizeAdminSettingsPayload(payload map[string]any) map[string]any {
 	mode, _ := payload["mode"].(string)
 	mode = strings.TrimSpace(mode)
@@ -132,12 +161,6 @@ func normalizeAdminSettingsPayload(payload map[string]any) map[string]any {
 	allowRecordingsByDefault := true
 	if enabled, ok := payload["allowRecordingsByDefault"].(bool); ok {
 		allowRecordingsByDefault = enabled
-	}
-	// Defaults to true so existing installs keep playing TS live, VOD, series,
-	// and catch-up, which can only be served by redirecting to the provider.
-	allowDirectProviderURLs := true
-	if enabled, ok := payload[allowDirectProviderURLsKey].(bool); ok {
-		allowDirectProviderURLs = enabled
 	}
 	sportsFirstPlayerEnabled := false
 	if enabled, ok := payload["sportsFirstPlayerEnabled"].(bool); ok {
@@ -196,8 +219,6 @@ func normalizeAdminSettingsPayload(payload map[string]any) map[string]any {
 		"ecmEnabled":                     ecmEnabled,
 		"ecmURL":                         ecmURL,
 		"allowRecordingsByDefault":       allowRecordingsByDefault,
-		allowDirectProviderURLsKey:       allowDirectProviderURLs,
-		directURLBannerPendingKey:        payload[directURLBannerPendingKey] == true && allowDirectProviderURLs,
 		"sportsFirstPlayerEnabled":       sportsFirstPlayerEnabled,
 		"liveRewindEnabled":              liveRewindEnabled,
 		"liveRewindCacheGB":              liveRewindCacheGB,

@@ -291,7 +291,7 @@ function defaultEventKeywordRules() {
   ];
 }
 function defaultAdminCategorySettings() {
-  return { sportsGuide: { enabled: true, groups: [], overrides: [] }, userSourcesEnabled: false, sportsEnabled: false, mode: "normal", delimiter: "pipe", virtualGroupLabel: "Categories", virtualGroupSource: "group", collapseDuplicateVirtualGroups: true, allowRecordingsByDefault: true, allowDirectProviderURLs: true, sportsFirstPlayerEnabled: false, liveRewindEnabled: false, liveRewindCacheGB: 5, liveRewindWindowMinutes: 30, liveRewindMinFreeGB: 2, liveRewindMaxChannels: 20, inferChannelNameGroups: false, ecmEnabled: false, ecmURL: "", categoryRenames: [], categoryAliases: [], eventKeywords: defaultEventKeywordRules() };
+  return { sportsGuide: { enabled: true, groups: [], overrides: [] }, userSourcesEnabled: false, sportsEnabled: false, mode: "normal", delimiter: "pipe", virtualGroupLabel: "Categories", virtualGroupSource: "group", collapseDuplicateVirtualGroups: true, allowRecordingsByDefault: true, sportsFirstPlayerEnabled: false, liveRewindEnabled: false, liveRewindCacheGB: 5, liveRewindWindowMinutes: 30, liveRewindMinFreeGB: 2, liveRewindMaxChannels: 20, inferChannelNameGroups: false, ecmEnabled: false, ecmURL: "", categoryRenames: [], categoryAliases: [], eventKeywords: defaultEventKeywordRules() };
 }
 function cloneAdminCategorySettings(settings) {
   try { return JSON.parse(JSON.stringify(Object.assign(defaultAdminCategorySettings(), settings || {}))); }
@@ -409,7 +409,6 @@ function normalizeAdminCategorySettings() {
   if (!state.adminCategorySettings.delimiter) state.adminCategorySettings.delimiter = "pipe";
   if (state.adminCategorySettings.delimiter !== "pipe" && state.adminCategorySettings.delimiter !== "dash") state.adminCategorySettings.delimiter = "pipe";
   state.adminCategorySettings.virtualGroupLabel = virtualGroupLabelSuffix(state.adminCategorySettings.virtualGroupLabel);
-  state.adminCategorySettings.allowDirectProviderURLs = state.adminCategorySettings.allowDirectProviderURLs !== false;
   state.adminCategorySettings.sportsFirstPlayerEnabled = state.adminCategorySettings.sportsFirstPlayerEnabled === true;
   state.adminCategorySettings.liveRewindEnabled = state.adminCategorySettings.liveRewindEnabled === true;
   state.adminCategorySettings.liveRewindCacheGB = Math.max(1, Math.min(500, Number(state.adminCategorySettings.liveRewindCacheGB) || 5));
@@ -688,7 +687,7 @@ const providerErrorRules = [
   // Match by text, not status: other 409s (no compatible account) need other copy.
   { pattern: /connection_limit|connection limit|account_pool_full|max(imum)? connections/, message: "All provider connections are in use. Stop another stream, then try again." },
   { pattern: /no compatible playback accounts/, message: "This provider has no playback account that can play this channel. Check the provider's playback accounts." },
-  { pattern: /stream_requires_hls/, message: "This stream can only play when the provider serves HLS." },
+  { pattern: /stream_requires_relay/, message: "This stream can only play from the Silo player." },
   { pattern: /decode response|invalid character|html instead of json|cannot unmarshal/, message: "The server did not answer like an Xtream Codes provider. Check the server URL: use the provider's base URL, not player_api.php." },
   { status: [502, 504], pattern: /provider returned http 5\d\d|execute request|no such host|connection refused|timeout|deadline exceeded|i\/o timeout|tls|certificate/, message: "The provider could not be reached. Check the server URL, or try again later." },
   { status: [403], message: "Only Silo admins can do that." },

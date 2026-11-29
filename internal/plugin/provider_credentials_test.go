@@ -26,7 +26,7 @@ const (
 
 // poolTestServer builds a server with one Xtream source that has two
 // playback accounts, each limited to a single connection.
-func poolTestServer(t *testing.T, allowDirect *bool, baseURL string) (*HTTPRoutesServer, config.XtreamSource) {
+func poolTestServer(t *testing.T, baseURL string) (*HTTPRoutesServer, config.XtreamSource) {
 	t.Helper()
 	source := config.XtreamSource{
 		ID: "primary", Name: "Primary", BaseURL: baseURL, Enabled: true, LiveFormat: "ts", CatalogAccountID: "a",
@@ -44,9 +44,6 @@ func poolTestServer(t *testing.T, allowDirect *bool, baseURL string) (*HTTPRoute
 		},
 		Content: model.ContentState{VODItems: []model.VODItem{{ID: "vod:2001", Name: "Movie", Container: "mp4"}}},
 	}})
-	if allowDirect != nil {
-		store.SetAdminSettings([]byte(fmt.Sprintf(`{"allowDirectProviderURLs":%t}`, *allowDirect)))
-	}
 	server := NewHTTPRoutesServerWithSettings(store, func() config.Settings {
 		return config.Settings{SourceMode: config.SourceModeXtream, XtreamSources: []config.XtreamSource{source}, ChannelRefreshH: 24, EPGRefreshH: 24}
 	})
@@ -135,7 +132,7 @@ func TestParseCatchupChannelInput(t *testing.T) {
 func TestCatchupInputRejectsUnknownAndIneligibleChannels(t *testing.T) {
 	t.Parallel()
 
-	server, _ := poolTestServer(t, nil, "https://provider.example")
+	server, _ := poolTestServer(t, "https://provider.example")
 	for name, channel := range map[string]string{
 		"unknown channel":      "catchup:xtream:9999:1767225600:60",
 		"catch-up unsupported": "catchup:xtream:1002:1767225600:60",
@@ -163,7 +160,7 @@ func TestCatchupInputRejectsUnknownAndIneligibleChannels(t *testing.T) {
 func TestCatchupResolveLeasesAndReleasesTheAccountPool(t *testing.T) {
 	t.Parallel()
 
-	server, source := poolTestServer(t, nil, "https://provider.example")
+	server, source := poolTestServer(t, "https://provider.example")
 	input, err := server.resolveCatchupInput(context.Background(), testCatchupChannel, "7:", "media-one")
 	if err != nil {
 		t.Fatalf("resolve catch-up: %v", err)
@@ -212,7 +209,7 @@ func TestCatchupResolveLeasesAndReleasesTheAccountPool(t *testing.T) {
 func TestMediaStartRejectsBadCatchupWithoutLeasing(t *testing.T) {
 	t.Parallel()
 
-	server, _ := poolTestServer(t, nil, "https://provider.example")
+	server, _ := poolTestServer(t, "https://provider.example")
 	for _, channel := range []string{"catchup:xtream:1001:1:60", "catchup:xtream:9999:1767225600:60", "catchup:garbage"} {
 		request := &pluginv1.HandleHTTPRequest{
 			Method:  http.MethodPost,
@@ -237,9 +234,9 @@ func TestMediaStartRejectsBadCatchupWithoutLeasing(t *testing.T) {
 func TestCatchupRouteNeverRedirectsToCredentialedURL(t *testing.T) {
 	t.Parallel()
 
-	on, off := true, false
-	for name, allow := range map[string]*bool{"default": nil, "on": &on, "off": &off} {
-		server, _ := poolTestServer(t, allow, "https://provider.example")
+	{
+		name := "catchup route"
+		server, _ := poolTestServer(t, "https://provider.example")
 		request := queryRequest("/dispatcharr/catchup/stream", map[string]any{"channel_id": "xtream:1001", "start_unix": "1767225600", "end_unix": "1767229200"})
 		response, err := server.Handle(context.Background(), request)
 		if err != nil {
@@ -262,9 +259,9 @@ func TestCatchupRouteNeverRedirectsToCredentialedURL(t *testing.T) {
 func TestDirectLiveStreamNeverRedirectsToCredentialedTS(t *testing.T) {
 	t.Parallel()
 
-	on, off := true, false
-	for name, allow := range map[string]*bool{"default": nil, "on": &on, "off": &off} {
-		server, _ := poolTestServer(t, allow, "https://provider.example")
+	{
+		name := "live stream"
+		server, _ := poolTestServer(t, "https://provider.example")
 		for _, path := range []string{"/dispatcharr/stream", "/xtream/stream"} {
 			response, err := server.Handle(context.Background(), queryRequest(path, map[string]any{"channel_id": "xtream:1001"}))
 			if err != nil {
@@ -290,8 +287,7 @@ func TestDirectLiveStreamStillRelaysHLSAndRedirectsCredentialFreeURLs(t *testing
 	}))
 	defer upstream.Close()
 
-	off := false
-	server, source := poolTestServer(t, &off, upstream.URL)
+	server, source := poolTestServer(t, upstream.URL)
 	source.LiveFormat = "m3u8"
 	server.settingsProvider = func() config.Settings {
 		return config.Settings{SourceMode: config.SourceModeXtream, XtreamSources: []config.XtreamSource{source}}
@@ -302,135 +298,9 @@ func TestDirectLiveStreamStillRelaysHLSAndRedirectsCredentialFreeURLs(t *testing
 	}
 	assertNoSecrets(t, "relayed HLS", response, upstream.URL)
 
-	open, err := server.serveLiveOrArchiveStream(context.Background(), "https://cdn.example/public/live.ts", &pluginv1.HandleHTTPRequest{Method: http.MethodGet})
+	open, err := server.serveProviderStream(context.Background(), "https://cdn.example/public/live.ts", &pluginv1.HandleHTTPRequest{Method: http.MethodGet})
 	if err != nil || open.GetStatusCode() != http.StatusFound {
 		t.Fatalf("credential-free URLs may still redirect, got %d %v", open.GetStatusCode(), err)
-	}
-}
-
-func TestVODRequestSkipsFullAccountsAndReturns409WhenPoolExhausted(t *testing.T) {
-	t.Parallel()
-
-	on := true
-	server, source := poolTestServer(t, &on, "https://provider.example")
-	request := queryRequest("/dispatcharr/vod/stream", map[string]any{"item_id": "vod:2001"})
-
-	if _, err := server.accountPool.Lease("other-viewer", source); err != nil { // fills account a
-		t.Fatal(err)
-	}
-	response, err := server.Handle(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	location := response.GetHeaders()["location"]
-	if response.GetStatusCode() != http.StatusFound || !strings.Contains(location, "/movie/user-b/"+testPasswordB+"/2001.mp4") || strings.Contains(location, testPasswordA) {
-		t.Fatalf("expected a redirect built from the non-full account b, got %d %q", response.GetStatusCode(), location)
-	}
-	if usage := server.accountPool.Usage("primary"); usage["a"] != 1 || usage["b"] != 1 {
-		t.Fatalf("the redirect must hold a lease on account b, got %v", usage)
-	}
-
-	response, err = server.Handle(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.GetStatusCode() != http.StatusConflict || response.GetHeaders()["location"] != "" {
-		t.Fatalf("expected 409 with every account full, got %d %v", response.GetStatusCode(), response.GetHeaders())
-	}
-	assertNoSecrets(t, "vod pool full", response, "provider.example")
-}
-
-func TestVODRefusedByPolicyDoesNotHoldALease(t *testing.T) {
-	t.Parallel()
-
-	off := false
-	server, _ := poolTestServer(t, &off, "https://provider.example")
-	response, err := server.Handle(context.Background(), queryRequest("/dispatcharr/vod/stream", map[string]any{"item_id": "vod:2001"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.GetStatusCode() != http.StatusUnprocessableEntity || !strings.Contains(string(response.GetBody()), `"code":"stream_requires_hls"`) {
-		t.Fatalf("VOD keeps the movies-and-series setting, got %d %s", response.GetStatusCode(), response.GetBody())
-	}
-	assertNoSecrets(t, "vod refused", response, "provider.example")
-	if usage := server.accountPool.Usage("primary"); len(usage) != 0 {
-		t.Fatalf("a refused request must release its lease, got %v", usage)
-	}
-}
-
-func TestEpisodeRequestSkipsFullAccountsAndReturns409WhenPoolExhausted(t *testing.T) {
-	t.Parallel()
-
-	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/player_api.php" || request.URL.Query().Get("action") != "get_series_info" {
-			writer.WriteHeader(http.StatusNotFound)
-			return
-		}
-		_, _ = writer.Write([]byte(`{"info":{"name":"Example"},"episodes":{"1":[{"id":"9001","episode_num":1,"title":"Pilot","container_extension":"mkv"}]}}`))
-	}))
-	defer upstream.Close()
-
-	on := true
-	server, source := poolTestServer(t, &on, upstream.URL)
-	request := queryRequest("/dispatcharr/episode/stream", map[string]any{"series_id": "series:501", "episode_id": "episode:9001"})
-
-	if _, err := server.accountPool.Lease("other-viewer", source); err != nil { // fills account a
-		t.Fatal(err)
-	}
-	response, err := server.Handle(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	location := response.GetHeaders()["location"]
-	if response.GetStatusCode() != http.StatusFound || !strings.Contains(location, "/series/user-b/"+testPasswordB+"/9001.mkv") || strings.Contains(location, testPasswordA) {
-		t.Fatalf("expected a redirect built from the non-full account b, got %d %q", response.GetStatusCode(), location)
-	}
-
-	response, err = server.Handle(context.Background(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.GetStatusCode() != http.StatusConflict || response.GetHeaders()["location"] != "" {
-		t.Fatalf("expected 409 with every account full, got %d %v", response.GetStatusCode(), response.GetHeaders())
-	}
-	assertNoSecrets(t, "episode pool full", response, upstream.URL)
-}
-
-func viewerRequest(path, user string, values map[string]any) *pluginv1.HandleHTTPRequest {
-	request := queryRequest(path, values)
-	request.Headers = map[string]string{"X-Silo-User-Id": user, "X-Silo-Profile-Id": "main"}
-	return request
-}
-
-func TestRepeatVODRequestsFromOneViewerHoldOneLease(t *testing.T) {
-	t.Parallel()
-
-	on := true
-	server, _ := poolTestServer(t, &on, "https://provider.example")
-	values := map[string]any{"item_id": "vod:2001"}
-	// Reloads, seeks and the pre-play probe all re-hit the gateway.
-	for attempt := 0; attempt < 3; attempt++ {
-		response, err := server.Handle(context.Background(), viewerRequest("/dispatcharr/vod/stream", "7", values))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if response.GetStatusCode() != http.StatusFound {
-			t.Fatalf("attempt %d: got %d, want a redirect", attempt, response.GetStatusCode())
-		}
-	}
-	if usage := server.accountPool.Usage("primary"); usage["a"]+usage["b"] != 1 {
-		t.Fatalf("one viewer playing one title must hold one lease, got %v", usage)
-	}
-	// Another viewer still gets the second account.
-	response, err := server.Handle(context.Background(), viewerRequest("/dispatcharr/vod/stream", "8", values))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.GetStatusCode() != http.StatusFound {
-		t.Fatalf("a second viewer got %d, want a redirect from the other account", response.GetStatusCode())
-	}
-	if usage := server.accountPool.Usage("primary"); usage["a"] != 1 || usage["b"] != 1 {
-		t.Fatalf("want one lease per viewer, got %v", usage)
 	}
 }
 
@@ -441,7 +311,7 @@ func TestCatchupInputClientRefusesPrivateAddresses(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
-	server, _ := poolTestServer(t, nil, "https://provider.example")
+	server, _ := poolTestServer(t, "https://provider.example")
 	input, err := server.resolveCatchupInput(context.Background(), testCatchupChannel, "7:", "media-private")
 	if err != nil {
 		t.Fatal(err)
@@ -457,7 +327,7 @@ func TestCatchupInputClientRefusesPrivateAddresses(t *testing.T) {
 func TestCatchupFallbackCoolsTheFailedAccountAndKeepsOneLease(t *testing.T) {
 	t.Parallel()
 
-	server, _ := poolTestServer(t, nil, "https://provider.example")
+	server, _ := poolTestServer(t, "https://provider.example")
 	input, err := server.resolveCatchupInput(context.Background(), testCatchupChannel, "7:", "media-fallback")
 	if err != nil {
 		t.Fatal(err)
