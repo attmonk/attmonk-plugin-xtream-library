@@ -353,3 +353,49 @@ func TestReadableErrorHidesRawDetailAndLetsFallbacksRun(t *testing.T) {
 		t.Fatal("adminErrorDetail must keep the friendly sentence and append the raw detail")
 	}
 }
+
+// TestUIDoesNotCallRetiredDispatcharrRoutes locks in decision D-L20: the
+// server answers 404 for the retired events, recordings and timeshift routes
+// (see isRetiredXtreamPublicRoute), so no browser asset may request them or
+// carry the client code that did.
+func TestUIDoesNotCallRetiredDispatcharrRoutes(t *testing.T) {
+	t.Parallel()
+	retiredRoutes := []string{"/api/events", "/api/timeshift", "/api/recordings"}
+	retiredSymbols := []string{
+		"loadEvents", "renderEventsPage", "eventsNavAvailable", "renderEventTabFilters",
+		"prepareTimeShift", "fallbackFromTimeShift",
+		"loadRecordingCapability", "loadRecordings", "renderRecordingsPage", "scheduleProgram",
+		"recordingSchedulingEnabled", "dvrEnabled",
+		"state.events", "state.recordings", "state.recordingCapability",
+		`data-view="events"`, `data-view="recordings"`, "is-events",
+	}
+	entries, err := os.ReadDir("ui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".js") && !strings.HasSuffix(name, ".html") && !strings.HasSuffix(name, ".css") {
+			continue
+		}
+		source, err := os.ReadFile(filepath.Join("ui", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked++
+		for _, route := range retiredRoutes {
+			if strings.Contains(string(source), route) {
+				t.Errorf("ui/%s references retired route %q", name, route)
+			}
+		}
+		for _, symbol := range retiredSymbols {
+			if strings.Contains(string(source), symbol) {
+				t.Errorf("ui/%s still references removed %q", name, symbol)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("expected to check UI files")
+	}
+}

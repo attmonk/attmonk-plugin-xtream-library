@@ -396,64 +396,6 @@ function toggleSportsTeamFavorite(teamID, enabled) {
   else if (state.view === "search") updateSearchPageResults();
   else renderSportsPage();
 }
-function filteredBroadcastEvents(payload) {
-  const now = Math.floor(Date.now() / 1000);
-  return items(payload && payload.events).filter(function(event) {
-    if (!profileSelectionIsAll() && !uniqueEventChannels(event.channels).length) return false;
-    if (state.eventCategory && event.categoryId !== state.eventCategory) return false;
-    if (state.eventsTab === "live" && !event.live) return false;
-    const startUnix = Number(event.startUnix || 0);
-    if (state.eventsTab === "upcoming" && (event.completed || event.live || (startUnix > 0 && startUnix < now - 3600))) return false;
-    return true;
-  });
-}
-function broadcastEventMatchesQuery(event) {
-  const channels = items(event.channels).map(function(channel) { return [channel.name, channel.categoryName, channel.reason].join(" "); }).join(" ");
-  const text = [event.name, event.shortName, event.categoryName, event.keyword, event.description, channels].join(" ");
-  return lower(text).indexOf(lower(state.query)) !== -1;
-}
-function renderBroadcastEventCard(event) {
-  const status = eventStatusLabel(event);
-  const title = event.shortName || event.name || "Event";
-  const artwork = event.artworkUrl || event.imageUrl || event.posterUrl || event.thumbnailUrl || "";
-  const poster = artwork ? "<div class=\"event-poster\"><img src=\"" + escapeHTML(artwork) + "\" alt=\"\" data-img-error=\"event-poster\"></div>" : "";
-  const cardClass = artwork ? 'class="event-card sports-card' : 'class="event-card no-art sports-card';
-  const uniqueChannels = uniqueEventChannels(event.channels);
-  const windows = items(event.windows);
-  const meta = [event.keyword || "", windows.length > 1 ? windows.length + " coverage windows" : "", uniqueChannels.length ? uniqueChannels.length + " channel" + (uniqueChannels.length === 1 ? "" : "s") : ""].filter(Boolean).map(function(value, index) { return "<span" + (index === 0 && event.keyword ? " class=\"event-keyword\"" : "") + ">" + escapeHTML(value) + "</span>"; }).join("");
-  return "<article " + cardClass + (event.live ? " live" : "") + '"><div class="sports-card-head"><div class="sports-card-title"><span class="sports-league-pill">' + escapeHTML(event.categoryName || "Events") + "</span><strong data-overflow-tooltip=\"" + escapeHTML(event.name || title) + "\">" + escapeHTML(title) + "</strong></div><div class=\"sports-status\">" + escapeHTML(status) + "</div></div>"
-    + "<div class=\"event-card-body" + (artwork ? "" : " no-art") + "\">" + poster + "<div class=\"event-details\"><p data-overflow-description=\"true\">" + escapeHTML(event.description || "No event details available.") + "</p><div class=\"event-meta\">" + meta + "</div>" + renderEventBroadcastWindows(event) + "</div></div>"
-    + renderBroadcastEventChannels(event)
-    + "</article>";
-}
-function renderEventBroadcastWindows(event) {
-  const windows = items(event && event.windows);
-  if (windows.length < 2) return "";
-  const visible = windows.slice(0, 4);
-  const rows = visible.map(function(windowInfo, index) {
-    const channels = uniqueEventChannels(windowInfo.channels);
-    const end = windowInfo.endUnix ? " to " + timeLabel(windowInfo.endUnix) : "";
-    return "<div class=\"event-broadcast-window\"><strong>" + escapeHTML(sportsDateLabel(windowInfo.startUnix)) + escapeHTML(end) + "</strong><small>" + escapeHTML(channels.length + " channel" + (channels.length === 1 ? "" : "s")) + "</small></div>";
-  }).join("");
-  const more = windows.length > visible.length ? "<div class=\"event-broadcast-more\">+" + (windows.length - visible.length) + " later</div>" : "";
-  return "<div class=\"event-broadcast-windows\" aria-label=\"Broadcast coverage windows\">" + rows + more + "</div>";
-}
-function renderBroadcastEventChannels(event) {
-  const channels = uniqueEventChannels(event.channels);
-  if (!channels.length) return "<div class=\"sports-channel-empty muted\">No matching channels.</div>";
-  const expanded = !!state.expandedEvents[event.id];
-  const visible = expanded ? channels : channels.slice(0, 3);
-  const hiddenCount = channels.length - visible.length;
-  const more = hiddenCount > 0 ? "<button class=\"sports-channel-more\" type=\"button\" data-event-expand=\"" + escapeHTML(event.id || "") + "\">+" + hiddenCount + " more</button>" : (expanded && channels.length > 3 ? "<button class=\"sports-channel-more\" type=\"button\" data-event-expand=\"" + escapeHTML(event.id || "") + "\">Show less</button>" : "");
-  return "<div class=\"sports-channels\">" + visible.map(renderSportsChannelChip).join("") + more + "</div>";
-}
-function toggleBroadcastEventChannels(eventID) {
-  eventID = String(eventID || "");
-  if (!eventID) return;
-  if (state.expandedEvents[eventID]) delete state.expandedEvents[eventID];
-  else state.expandedEvents[eventID] = true;
-  renderEventsPage();
-}
 
 function sportsEnabled() { return adminSettings().sportsEnabled === true; }
 

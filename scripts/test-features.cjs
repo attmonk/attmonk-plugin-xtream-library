@@ -42,7 +42,7 @@ assert.equal(run('sportsEnabled()'),false);
 assert.equal(run('sportsNavAvailable()'),false);
 assert.equal(run('searchFilters().some(x=>x.id==="sports")'),false);
 assert.equal(run('myTVSportsPeople().length'),0);
-assert.equal(run('dvrEnabled()'),false);
+assert.equal(run('typeof dvrEnabled'),'undefined','Xtream has no DVR; the capability probe is gone');
 run('state.query="unrelated guide search"; state.category="movies";');
 assert.equal(run('replayChannels().map(x=>x.id).join(",")'),'replay,category-replay','only REPLAY channel names/categories qualify; guide search does not leak');
 run('state.app.preferences.hiddenCategories.replays=true');

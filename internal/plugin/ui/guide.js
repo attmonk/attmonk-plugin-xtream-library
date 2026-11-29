@@ -196,7 +196,6 @@ async function refreshGuideBlockData() {
       await pollGuideRefresh(previousEPGSuccess);
     }
     await refreshSupplementalData(true);
-    state.recordings = null;
     refreshVisibleGuideBlock();
     showAppToast(guideRefreshAdvanced(previousEPGSuccess) ? "Guide refreshed from your provider." : "Guide refresh finished without newer EPG data.");
   } catch (error) {
@@ -377,13 +376,12 @@ function programDetailsModalHTML(details) {
   const timeText = [start ? dateTimeLabel(start) : "", duration ? programDurationLabel(duration * 60) : ""].filter(Boolean).join(", ");
   const channelName = channel.name || channel.categoryName || "Live TV";
   const tags = programDetailTags(program, channel);
-  const canSchedule = recordingSchedulingEnabled() && end > Math.floor(Date.now() / 1000);
 	const canCatchup = !!(channel.catchup && Number(channel.catchupMinutes || 0) > 0 && end > start && end <= Math.floor(Date.now() / 1000));
   return "<div class=\"program-modal-backdrop\" data-program-modal-close=\"true\"></div><section class=\"program-modal\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"program-modal-title\" aria-describedby=\"program-modal-description\">"
     + "<button class=\"program-modal-close\" type=\"button\" data-program-modal-close=\"true\" aria-label=\"Close\">" + icon("x") + "</button>"
     + "<div class=\"program-modal-head\"><div class=\"program-modal-art\">" + logoHTML(channel) + "</div><div class=\"program-modal-title\"><h2 id=\"program-modal-title\">" + escapeHTML(title) + "</h2><p>" + escapeHTML(channelName) + "</p><div class=\"program-modal-time\">" + icon("clock") + "<span>" + escapeHTML(timeText || (programIsLive(program) ? "Live now" : "Guide airing")) + "</span></div><div class=\"program-modal-tags\">" + tags.map(function(tag) { return "<span" + (tag === "Live now" ? " class=\"is-live\"" : "") + ">" + escapeHTML(tag) + "</span>"; }).join("") + "</div></div></div>"
     + "<div id=\"program-modal-description\" class=\"program-modal-body\">" + (description ? escapeHTML(description) : "No additional details are available for this airing.") + "</div>"
-    + "<div class=\"program-modal-actions\"><button type=\"button\" data-search-airing=\"" + escapeHTML(title) + "\">" + icon("search") + "<span>More Airings</span></button><button type=\"button\" data-program-detail-watch=\"" + escapeHTML(channel.id) + "\">" + icon("play") + "<span>Watch Now</span></button>" + (canCatchup ? "<button type=\"button\" data-catchup-channel=\"" + escapeHTML(channel.id) + "\" data-catchup-start=\"" + escapeHTML(String(start)) + "\" data-catchup-end=\"" + escapeHTML(String(end)) + "\">" + icon("rewind") + "<span>Replay</span></button>" : "") + (canSchedule ? "<button type=\"button\" data-program-detail-schedule=\"" + escapeHTML(channel.id) + "\" data-program-detail-program=\"" + escapeHTML(program.id || "") + "\">" + icon("record") + "<span>Record</span></button>" : "") + "</div>"
+    + "<div class=\"program-modal-actions\"><button type=\"button\" data-search-airing=\"" + escapeHTML(title) + "\">" + icon("search") + "<span>More Airings</span></button><button type=\"button\" data-program-detail-watch=\"" + escapeHTML(channel.id) + "\">" + icon("play") + "<span>Watch Now</span></button>" + (canCatchup ? "<button type=\"button\" data-catchup-channel=\"" + escapeHTML(channel.id) + "\" data-catchup-start=\"" + escapeHTML(String(start)) + "\" data-catchup-end=\"" + escapeHTML(String(end)) + "\">" + icon("rewind") + "<span>Replay</span></button>" : "") + "</div>"
     + "</section>";
 }
 function renderProgramDetailsModal() {
@@ -586,13 +584,12 @@ function renderEPGCells(channel, channelIndex) {
     const end = entry.end;
     if (end <= start) return;
     if (start > cursor) cells.push(renderEPGGapCell(channel, cursor, start, windowInfo));
-    const canSchedule = recordingSchedulingEnabled() && (program.endUnix || 0) > now;
     const isLive = start <= now && end > now;
     const programTitle = programIsGuidePlaceholder(program) ? guideUnavailableLabel() : program.title || guideUnavailableLabel();
     const titleParts = epgProgramTitleParts(programTitle);
     const accessibleTitle = titleParts.live ? titleParts.title + " Live" : titleParts.title;
     const programTime = epgVisibleTime(start, windowStart);
-    cells.push("<div class=\"epg-cell program" + (isLive ? " live" : "") + "\" style=\"" + epgCellStyle(start, end, windowInfo) + "\"><button class=\"epg-play\" data-guide-focus=\"program\" data-guide-start=\"" + start + "\" data-guide-end=\"" + end + "\" data-program-detail-channel=\"" + escapeHTML(channel.id) + "\" data-program-detail=\"" + escapeHTML(program.id || "") + "\" aria-label=\"" + escapeHTML(programTime + " " + accessibleTitle) + "\"><time>" + escapeHTML(programTime) + "</time><strong>" + escapeHTML(titleParts.title) + (titleParts.live ? "<span class=\"epg-live-marker\" aria-hidden=\"true\">" + escapeHTML(titleParts.marker) + "</span>" : "") + "</strong></button>" + (canSchedule ? "<button class=\"epg-schedule\" data-schedule-channel=\"" + escapeHTML(channel.id) + "\" data-schedule-program=\"" + escapeHTML(program.id || "") + "\" aria-label=\"Schedule recording\">" + icon("record") + "</button>" : "") + "</div>");
+    cells.push("<div class=\"epg-cell program" + (isLive ? " live" : "") + "\" style=\"" + epgCellStyle(start, end, windowInfo) + "\"><button class=\"epg-play\" data-guide-focus=\"program\" data-guide-start=\"" + start + "\" data-guide-end=\"" + end + "\" data-program-detail-channel=\"" + escapeHTML(channel.id) + "\" data-program-detail=\"" + escapeHTML(program.id || "") + "\" aria-label=\"" + escapeHTML(programTime + " " + accessibleTitle) + "\"><time>" + escapeHTML(programTime) + "</time><strong>" + escapeHTML(titleParts.title) + (titleParts.live ? "<span class=\"epg-live-marker\" aria-hidden=\"true\">" + escapeHTML(titleParts.marker) + "</span>" : "") + "</strong></button>" + "</div>");
     cursor = end;
   });
   if (cursor < windowEnd) cells.push(renderEPGGapCell(channel, cursor, windowEnd, windowInfo));

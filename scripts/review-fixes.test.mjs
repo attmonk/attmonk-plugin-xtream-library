@@ -47,7 +47,7 @@ test('every declarative image action used in markup is registered', () => {
   const errors = vm.runInContext('Object.keys(imageErrorActions)', ctx);
   const loads = vm.runInContext('Object.keys(imageLoadActions)', ctx);
   const used = name => [...app.matchAll(new RegExp('data-img-' + name + '=\\\\?["\']([a-z-]+)', 'g'))].map(match => match[1]);
-  assert.ok(used('error').length >= 13);
+  assert.ok(used('error').length >= 12);
   for (const action of used('error')) assert.ok(errors.includes(action), 'missing error action ' + action);
   for (const action of used('load')) assert.ok(loads.includes(action), 'missing load action ' + action);
 });
@@ -181,7 +181,6 @@ test('refresh controls and forced refreshes are admin-only', () => {
   assert.deepEqual(ctx.toasts, ['Only Silo admins can force a guide refresh.']);
   assert.equal(ctx.adminOnlyDenied({ status: 500 }, 'x'), false);
   assert.match(app, /"\/dispatcharr\/api\/sports" \+ \(force && !preparedOnly && siloUserIsAdmin\(\) \? "\?refresh=1"/);
-  assert.match(app, /"\/dispatcharr\/api\/events" \+ \(force && siloUserIsAdmin\(\) \? "\?refresh=1"/);
   assert.match(fn('renderRail'), /\[data-guide-refresh\][\s\S]*button\.hidden = !siloUserIsAdmin\(\)/);
 });
 

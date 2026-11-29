@@ -173,7 +173,7 @@ func TestXtreamAppScriptConfiguresImmediateStartHLSResilienceBuffer(t *testing.T
 		`function liveHLSOptions(value)`,
 		`liveSyncDuration: bufferSeconds`,
 		`startFragPrefetch: true`,
-		`const hlsOptions = managedTimeShift ?`,
+		`const hlsOptions = liveHLSOptions(options && options.hlsBufferSeconds);`,
 		`hlsBufferSeconds: channel.hlsBufferSeconds`,
 		`source-hls-buffer-seconds`,
 		`Playback still starts immediately`,
@@ -655,11 +655,6 @@ func TestHTTPRoutesServerAppPageIncludesVirtualFolderDrilldown(t *testing.T) {
 		`data-search-program-channel=`,
 		`data-keyword-pass-add=`,
 		`keywordPasses`,
-		`allowRecordingsByDefault`,
-		`recordingCapability: null`,
-		`function recordingSchedulingEnabled()`,
-		`/dispatcharr/api/recordings/capability`,
-		`Scheduling requires a Dispatcharr admin account or Admin API Key.`,
 		`Channels, programs, movies or shows`,
 		`function renderSportsPage()`,
 		`function renderSportsTopbarTabs()`,
@@ -1304,8 +1299,8 @@ func TestDelimiterVirtualFoldersApplyToSourceGroups(t *testing.T) {
 	if !result.DetailsLiveTag {
 		t.Fatalf("expected live program details to render a dedicated live-status tag: %+v", result)
 	}
-	if !result.RecordingDeniedHidden || !result.RecordingAdminShown {
-		t.Fatalf("expected recording controls to follow verified Dispatcharr permissions: %+v", result)
+	if !result.RecordingControlsAbsent {
+		t.Fatalf("expected Xtream program details never to offer recording controls: %+v", result)
 	}
 	if !result.PlayerReturnContextRestored {
 		t.Fatalf("expected player exit to restore browse and scroll context: %+v", result)
@@ -1445,8 +1440,7 @@ type virtualAliasResult struct {
 	GuideScrolledWindowWarm              bool   `json:"guideScrolledWindowWarm"`
 	DetailsFirstProgramClick             bool   `json:"detailsFirstProgramClick"`
 	DetailsLiveTag                       bool   `json:"detailsLiveTag"`
-	RecordingDeniedHidden                bool   `json:"recordingDeniedHidden"`
-	RecordingAdminShown                  bool   `json:"recordingAdminShown"`
+	RecordingControlsAbsent              bool   `json:"recordingControlsAbsent"`
 	PlayerReturnContextRestored          bool   `json:"playerReturnContextRestored"`
 }
 
@@ -1652,18 +1646,12 @@ const guideStartsAtCurrentSlot = guideWindow().start === Math.floor(Math.floor(D
 	const detailsLiveTag = programModal.innerHTML.indexOf('<span class="is-live">Live now</span>') !== -1;
 	const originalSource = state.app.source;
 	const originalCapabilities = state.app.capabilities;
-	const originalRecordingCapability = state.recordingCapability;
 	state.app.source = { mode: "direct_login" };
 	state.app.capabilities = { recordings: true };
-	state.recordingCapability = { available: true, canSchedule: false, reason: "Scheduling requires a Dispatcharr admin account or Admin API Key." };
 	renderProgramDetailsModal();
-	const recordingDeniedControlsHidden = programModal.innerHTML.indexOf("data-program-detail-schedule") === -1 && !recordingSchedulingEnabled();
-	state.recordingCapability = { available: true, canSchedule: true };
-	renderProgramDetailsModal();
-	const recordingAdminControlsShown = programModal.innerHTML.indexOf("data-program-detail-schedule") !== -1 && recordingSchedulingEnabled();
+	const recordingControlsAbsent = programModal.innerHTML.indexOf("data-program-detail-schedule") === -1 && programModal.innerHTML.indexOf("Record") === -1;
 	state.app.source = originalSource;
 	state.app.capabilities = originalCapabilities;
-	state.recordingCapability = originalRecordingCapability;
 	state.programDetails = null;
 	renderProgramDetailsModal();
 
@@ -1800,8 +1788,7 @@ const guideStartsAtCurrentSlot = guideWindow().start === Math.floor(Math.floor(D
 		guideScrolledWindowWarm: guideScrolledWindowWarm,
 		detailsFirstProgramClick: detailsFirstProgramClick,
 		detailsLiveTag: detailsLiveTag,
-		recordingDeniedHidden: recordingDeniedControlsHidden,
-		recordingAdminShown: recordingAdminControlsShown,
+		recordingControlsAbsent: recordingControlsAbsent,
 		playerReturnContextRestored: playerReturnContextRestored
 	};
 })())
@@ -3698,7 +3685,6 @@ func TestPlayerAppApprovedUXPassContracts(t *testing.T) {
 		`[data-onlater-time]`,
 		`onLaterTime`,
 		`class="on-later-filter-group`,
-		`class="event-card no-art`,
 		`class="recovery-panel`,
 		`>Retry<`,
 		`>Reload<`,
@@ -3735,12 +3721,6 @@ func TestPlayerAppApprovedUXPassContracts(t *testing.T) {
 	if !strings.Contains(startSportsRefresh, `30000`) || !strings.Contains(startSportsRefresh, `state.playerSportsOpen`) {
 		t.Fatal("sports-first player score refresh must be scoped to the open drawer")
 	}
-	eventWindows := functionBody("renderEventBroadcastWindows")
-	for _, want := range []string{`event.windows`, `event-broadcast-window`, `Broadcast coverage windows`} {
-		if !strings.Contains(eventWindows, want) {
-			t.Fatalf("event cards must expose grouped coverage marker %q", want)
-		}
-	}
 	normalizeEventRules := functionBody("normalizeEventKeywordRows")
 	for _, want := range []string{`excludeKeywords`, `eventSeries`, `groupWindowMinutes`} {
 		if !strings.Contains(normalizeEventRules, want) {
@@ -3765,7 +3745,6 @@ func TestPlayerAppApprovedUXPassContracts(t *testing.T) {
 		`.on-later-page { width: 100%; max-width: none; }`,
 		`.search-chip-count`,
 		`.organization-preview`,
-		`.event-card-body.no-art`,
 		`.recent-channel-card`,
 		`.search-result-card-art { width: 5.1rem; height: 5.1rem;`,
 		`.search-result-card-art img, .search-result-card-art img.logo {`,
@@ -3776,7 +3755,6 @@ func TestPlayerAppApprovedUXPassContracts(t *testing.T) {
 		`.topbar-actions`,
 		`.player-sports-drawer`,
 		`.player-sports-event.live`,
-		`.event-broadcast-windows`,
 		`.event-keyword-options`,
 		`.recent-channel-row { gap: 0.62rem; padding-top: 0.35rem; margin-top: -0.35rem; }`,
 		`.recent-channel-card:hover, .recent-channel-card:focus-visible { z-index: 2; }`,

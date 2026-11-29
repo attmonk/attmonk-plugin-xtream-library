@@ -35,8 +35,10 @@ actually provides those capabilities.
 
 Xtream supports Live TV, EPG, VOD, series, episode playback, provider Catch-up,
 and Multiview with at most four simultaneous live tiles. M3U/XMLTV supports its
-compatible Live TV and guide subset. DVR, local buffering, and Dispatcharr
-features are excluded.
+compatible Live TV and guide subset. Sports (an administrator opt-in), Live
+Rewind (an administrator-enabled temporary viewer cache), and per-user
+providers (an administrator opt-in) ship with the plugin. There is no DVR,
+recordings page, or Events tab, and Dispatcharr features are excluded.
 
 ## User Stories
 
@@ -113,14 +115,18 @@ features are excluded.
 - Whether the final gateway redirects, streams, or uses another SDK-supported
   response mechanism is deliberately deferred until the SDK capability
   contract is verified. No generic arbitrary-URL proxy is allowed.
-- The plugin does not promise per-user upstream credentials or visibility into
-  connections made outside Xtream for Silo. It enforces configured limits against
+- By default the plugin uses one shared administrator-configured account. Users
+  bring their own credentials only when the administrator enables per-user
+  providers. The plugin has no visibility into connections made outside
+  Xtream for Silo. It enforces configured limits against
   its own heartbeat-backed watch-session leases; the provider remains the
   authority for the actual upstream allowance.
 - Full Xtream content includes Live TV, EPG, VOD, series metadata, episode
   discovery, and episode playback.
 - Provider Catch-up means the provider's archived/replay support only. It must
-  not create a local rolling buffer, recording, or DVR implementation.
+  not create a recording or DVR implementation. Live Rewind is a separate
+  feature that buffers a live channel through the shared media package
+  (`/xtream/api/media/`); it does not apply to Catch-up, VOD, or recordings.
 - Multiview supports a maximum of four simultaneous live tiles with one active
   audio source. Every tile is an upstream provider connection.
 - M3U/XMLTV offers only its compatible Live TV, guide, and playback subset.
@@ -156,12 +162,15 @@ features are excluded.
 
 ## Out of Scope
 
-- Dispatcharr API integration, Direct Login/API-key modes, and
-  Dispatcharr-specific sports or event features.
-- DVR, recording scheduling, recording management, local stream buffering, or
-  local timeshift.
-- Per-user Xtream credentials or authoritative accounting across other apps,
-  devices, and provider clients.
+- Dispatcharr API integration, Direct Login/API-key modes, and the
+  Dispatcharr Events tab.
+- DVR, recording scheduling, and recording management (decision D-L20: these
+  calls are removed, not rebuilt). This includes the inherited Dispatcharr
+  timeshift lease API; Live Rewind ships through the shared media package
+  instead.
+- Authoritative accounting across other apps, devices, and provider clients.
+  Per-user Xtream credentials exist only through the administrator's
+  per-user-providers opt-in.
 - Plugin-owned databases, migrations, persistent catalog/session tables, and
   external database infrastructure.
 - A generic arbitrary-URL media proxy, server-side transcoding, and any
@@ -186,10 +195,15 @@ features are excluded.
 - Complete: runtime configuration accepts only the standalone `connection`
   object; inherited Dispatcharr, category, and split legacy configuration
   entries cannot activate or change unsupported behavior.
-- Complete: the inherited local-timeshift manager, media endpoint, and route
-  handlers are removed; Xtream provider Catch-up remains the only replay path.
-- Complete: Dispatcharr sports and event-discovery providers, matching logic,
-  route handlers, and tests are removed from the Xtreme plugin.
+- Complete: the inherited Dispatcharr timeshift manager, media endpoint, and
+  route handlers are removed. Replay of archived programs uses Xtream provider
+  Catch-up; live pause and rewind use Live Rewind through the shared media
+  package.
+- Complete: the Dispatcharr sports and event-discovery providers, matching
+  logic, route handlers, and tests are removed. Xtream-native Sports ships
+  behind an administrator opt-in; there is no Events tab.
+- Complete: per-user providers ship behind an administrator toggle. Each user
+  gets a private source registry, catalog, and guide.
 - Complete: the runtime constructs no on-disk catalog storage; every plugin
   process begins with an in-memory catalog and refreshes its configured source.
 - Complete: manifest-scheduled refresh capability IDs and the task executor
@@ -209,9 +223,12 @@ features are excluded.
   Browser Player using redacted detail and provider-bound gateway routes.
 - Complete: eligible archived guide programs expose Xtream provider Catch-up;
   replay uses the Browser Player without local buffering or recording.
-- Complete: Xtreme public requests for inherited recordings, sports, events,
-  and local-timeshift endpoints are explicitly rejected, independently of the
-  manifest route filter.
+- Complete: Xtreme public requests for inherited recordings, events, and
+  timeshift endpoints are explicitly rejected, independently of the manifest
+  route filter. The browser UI no longer calls them: the Events tab, the old
+  rewind client, and the recordings capability probe are removed, and a UI
+  invariant test keeps `/api/events`, `/api/timeshift`, and `/api/recordings`
+  out of the browser assets.
 
 - The in-memory Catalog is intentionally disposable. After a process restart,
   the plugin refreshes from its configured Source Mode.

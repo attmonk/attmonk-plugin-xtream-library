@@ -226,55 +226,12 @@ function browserStreamURL(channel, sessionID) {
 }
 function stopTimeShiftSession() {
   state.timeShiftAttempt += 1;
-  const session = state.timeShiftSession;
   state.timeShiftSession = null;
-  if (state.timeShiftHeartbeat) {
-    clearInterval(state.timeShiftHeartbeat);
-    state.timeShiftHeartbeat = null;
-  }
   if (state.timeShiftTimelineTimer) {
     clearInterval(state.timeShiftTimelineTimer);
     state.timeShiftTimelineTimer = null;
   }
-  if (session && session.leaseId) postJSON("/dispatcharr/api/timeshift/stop", { leaseId: session.leaseId }).catch(function() {});
   updateTimeShiftUI();
-}
-async function prepareTimeShift(channel) {
-  if (!liveRewindEnabled() || !channel || channel.streamFormat === "hls") return null;
-  const attemptID = state.timeShiftAttempt;
-  const session = await postJSON("/dispatcharr/api/timeshift/start", { channelId: channel.id });
-  if (attemptID !== state.timeShiftAttempt || state.view !== "player" || !state.currentChannel || state.currentChannel.id !== channel.id) {
-    postJSON("/dispatcharr/api/timeshift/stop", { leaseId: session.leaseId }).catch(function() {});
-    const stale = new Error("rewind attempt superseded");
-    stale.superseded = true;
-    throw stale;
-  }
-  state.timeShiftSession = session;
-  state.timeShiftHeartbeat = setInterval(function() {
-    if (state.timeShiftSession && state.timeShiftSession.leaseId) postJSON("/dispatcharr/api/timeshift/heartbeat", { leaseId: state.timeShiftSession.leaseId }).catch(function() {});
-  }, 30000);
-  for (let pollAttempt = 0; pollAttempt < 30; pollAttempt++) {
-    await new Promise(function(resolve) { setTimeout(resolve, 500); });
-    if (attemptID !== state.timeShiftAttempt || state.view !== "player" || !state.timeShiftSession || state.timeShiftSession.leaseId !== session.leaseId) {
-      const stale = new Error("rewind attempt superseded");
-      stale.superseded = true;
-      throw stale;
-    }
-    const status = await getJSON("/dispatcharr/api/timeshift/status?lease_id=" + encodeURIComponent(session.leaseId));
-    if (status.state === "failed") throw new Error(status.error || "rewind buffer failed");
-    if (status.segmentCount >= 2) {
-      session.status = status;
-      session.ready = true;
-      return route(session.manifestPath);
-    }
-  }
-  throw new Error("rewind buffer startup timed out");
-}
-function fallbackFromTimeShift(channel, message) {
-  if (state.view !== "player" || !channel || !state.currentChannel || channel.id !== state.currentChannel.id) return;
-  stopTimeShiftSession();
-  setVideoSource(browserStreamURL(channel, state.currentSession && state.currentSession.id), { rewindable: isRewindableChannel(channel), format: channel.streamFormat, hlsBufferSeconds: channel.hlsBufferSeconds });
-  if (message) showPlayerToast(message);
 }
 function timeShiftSeek(delta) {
   const video = byId("player");
@@ -319,7 +276,6 @@ function applyAspectMode() {
 function attachVideoSource(video, url, options) {
  if (/\/(dispatcharr|xtream)\/stream\?/.test(url)&&new URL(url,window.location.href).searchParams.has("channel_id"))return attachSharedVideoSource(video,url,options);
   const rewindable = !!(options && options.rewindable);
-  const managedTimeShift = !!(options && options.managedTimeShift);
   const attachment = {
     hls: null,
     tsPlayer: null,
@@ -335,7 +291,7 @@ function attachVideoSource(video, url, options) {
   };
   const isHLS = (options && options.format === "hls") || url.indexOf(".m3u8") !== -1;
   if (window.Hls && Hls.isSupported() && isHLS) {
-    const hlsOptions = managedTimeShift ? { liveSyncDurationCount: 1, liveMaxLatencyDurationCount: 5, maxBufferLength: 60 } : liveHLSOptions(options && options.hlsBufferSeconds);
+    const hlsOptions = liveHLSOptions(options && options.hlsBufferSeconds);
     hlsOptions.xhrSetup = function(xhr) {
       const headers = playerRequestHeaders();
       Object.keys(headers).forEach(function(name) { xhr.setRequestHeader(name, headers[name]); });
@@ -347,7 +303,7 @@ function attachVideoSource(video, url, options) {
     attachment.hls.on(Hls.Events.FRAG_LOADED, function() { recoveryAttempts = 0; });
     attachment.hls.on(Hls.Events.ERROR, function(_, data) {
       if (!data || !data.fatal) return;
-      if (!managedTimeShift && recoveryAttempts < 2) {
+      if (recoveryAttempts < 2) {
         recoveryAttempts += 1;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
           attachment.hls.startLoad();
@@ -680,7 +636,7 @@ function setVideoSource(url, options) {
   if(state.videoAttachment){state.videoAttachment.destroy();state.videoAttachment=null;state.hls=null;state.tsPlayer=null;}
   if (state.hls) { state.hls.destroy(); state.hls = null; }
   if (state.tsPlayer) { state.tsPlayer.destroy(); state.tsPlayer = null; }
-  const attachment = attachVideoSource(video, url, { rewindable: rewindable, managedTimeShift: options && options.managedTimeShift, format: options && options.format, hlsBufferSeconds: options && options.hlsBufferSeconds, onFatal: onFatal });
+  const attachment = attachVideoSource(video, url, { rewindable: rewindable, format: options && options.format, hlsBufferSeconds: options && options.hlsBufferSeconds, onFatal: onFatal });
   state.videoAttachment=attachment;
   state.hls = attachment.hls;
   state.tsPlayer = attachment.tsPlayer;

@@ -51,5 +51,6 @@ source. Each tile consumes an upstream provider connection.
 
 - No plugin-owned database, migrations, persisted catalog tables, or
   per-user/concurrent-stream enforcement.
-- No DVR, local rolling buffer, Dispatcharr integration, or Dispatcharr
-  sports/event features.
+- No DVR, recordings, Events tab, or Dispatcharr integration. Live rewind uses a
+  temporary viewer-owned cache (see README), and sports use this plugin's own guide
+  matching.

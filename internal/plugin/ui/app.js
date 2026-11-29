@@ -511,14 +511,9 @@ function setView(view, options) {
   if (view !== state.view && !options.preserveBrowseState) state.folderQuery = "";
   state.view = view;
   if ((view === "favorites" || view === "onlater") && !options.preserveBrowseState) state.category = "";
-  if ((view === "search" || view === "onlater") && dvrEnabled()) loadRecordings(false);
   if (view === "sports") {
     state.category = "";
     loadSports(false);
-  }
-  if (view === "events") {
-    state.category = "";
-    loadEvents(false);
   }
   render();
   ensureGuideCoverageForView(view);
@@ -649,7 +644,6 @@ async function loadApp() {
   try {
     await hydrateApp(await fetchAppBootstrap());
     state.appLoadedFromCache = false;
-    await loadRecordingCapability();
     render();
     await refreshSupplementalData(true);
     render();
@@ -685,7 +679,7 @@ function renderRail() {
     if (label) label.textContent = showChannels ? "Channels" : "Guide";
   }
   document.querySelectorAll("[data-view]").forEach(function(button) {
-    const unavailable = (button.dataset.view === "recordings" && !dvrEnabled()) || (button.dataset.view === "sports" && !sportsNavAvailable()) || (button.dataset.view === "events" && !eventsNavAvailable());
+    const unavailable = (button.dataset.view === "sports" && !sportsNavAvailable());
     const activeViews = String(button.dataset.activeViews || button.dataset.view || "").split(/\s+/).filter(Boolean);
     button.hidden = unavailable;
     const active = !unavailable && activeViews.indexOf(state.view) !== -1;
@@ -715,14 +709,11 @@ function logoHTML(channel) {
 function render() {
   if (!state.app) return;
   if (state.view === "sports" && !sportsEnabled()) state.view = "home";
-  if (state.view === "events") state.view = "home";
-  if (state.view === "recordings" && !dvrEnabled()) state.view = "home";
   if (state.view === "admin" && !isAdminRoute) state.view = "home";
   document.querySelector(".shell").classList.toggle("is-player", state.view === "player");
   document.querySelector(".shell").classList.toggle("is-home", state.view === "home");
   document.querySelector(".shell").classList.toggle("is-guide", state.view === "guide");
   document.querySelector(".shell").classList.toggle("is-sports", state.view === "sports");
-  document.querySelector(".shell").classList.toggle("is-events", state.view === "events");
   document.querySelector(".shell").classList.toggle("is-multiview", state.view === "multiview");
   document.querySelector(".shell").classList.toggle("is-search", state.view === "search");
   document.querySelector(".shell").classList.toggle("is-onlater", state.view === "onlater");
@@ -734,12 +725,10 @@ function render() {
   else if (state.view === "multiview") renderMultiviewPage();
   else if (state.view === "live" || state.view === "favorites") renderLivePage();
   else if (state.view === "sports") renderSportsPage();
-  else if (state.view === "events") renderEventsPage();
   else if (state.view === "onlater") renderOnLaterPage();
   else if (state.view === "mytv") renderMyTVPage();
   else if (state.view === "search") renderSearchPage();
   else if (state.view === "series-detail") renderSeriesDetailPage();
-  else if (state.view === "recordings") renderRecordingsPage();
   else if (state.view === "admin") renderAdminPage();
   else if (state.view === "settings") renderSettings();
   else renderHome();
@@ -861,10 +850,6 @@ function normalizeProgramTitle(title) {
 function programSearchText(program) {
   const channel = channelByID(program.channelId) || {};
   return [program.title, program.summary, program.description, channel.name, channel.categoryName].join(" ");
-}
-function recordingMatchesSearch(recording, query) {
-  const haystack = [recordingTitle(recording), recordingChannelName(recording), recordingStatus(recording)].join(" ");
-  return lower(haystack).indexOf(query) !== -1;
 }
 function programIsLive(program) {
   const now = Math.floor(Date.now() / 1000);
@@ -988,10 +973,7 @@ function searchResultSections(query) {
         art: logoHTML(channel),
         title: program.title || "Untitled program",
         meta: [(programIsLive(program) ? "Live now" : dateTimeLabel(program.startUnix)), channel.name || "Live TV"].filter(Boolean).join(" - "),
-        action: "Details",
-        recordable: recordingSchedulingEnabled() && programIsUpcoming(program),
-        channelId: program.channelId,
-        programId: program.id || ""
+        action: "Details"
       };
     }) });
   }
@@ -1052,20 +1034,6 @@ function searchResultSections(query) {
     }) });
   }
   if (include("events")) {
-    const trackedEvents = rankedSearchMatches(items(state.events && state.events.events), function(event) {
-      return searchMatchScore(event.name || event.shortName, [event.categoryName, event.description, event.keyword].join(" "), query);
-    }, 10);
-    sections.push({ id: "tracked-events", title: "Events", rows: trackedEvents.map(function(event) {
-      const followed = !!(featuredEventMap()[event.id] || adminFeaturedEventMap()[event.id]);
-      return {
-        attrs: "data-event-feature=\"" + escapeHTML(event.id || "") + "\"",
-        disabled: !!adminFeaturedEventMap()[event.id],
-        art: "<span class=\"logo logo-fallback\">EVT</span>",
-        title: event.shortName || event.name || "Event",
-        meta: [event.categoryName || "Event", eventStatusLabel(event)].filter(Boolean).join(" - "),
-        action: followed ? "Following" : "Follow"
-      };
-    }) });
     const matchingPrograms = rankedSearchMatches(programs().filter(programLooksEvent), function(program) {
       const channel = channelByID(program.channelId) || {};
       return searchMatchScore(program.title, [channel.name, channel.categoryName].join(" "), query);
@@ -1115,20 +1083,6 @@ function searchResultSections(query) {
       };
     }) });
   }
-  if (include("recordings") && state.recordings && state.recordings.available) {
-    const recordings = firstSearchMatches(normalizeRecordings(state.recordings), function(recording) { return recordingMatchesSearch(recording, query); }, 12);
-    sections.push({ id: "recordings", title: "Recordings", rows: recordings.map(function(recording) {
-      const playbackURL = recordingPlaybackURL(recording);
-      return {
-        attrs: playbackURL ? "data-recording-playback=\"" + escapeHTML(playbackURL) + "\"" : "",
-        disabled: !playbackURL,
-        art: "<span class=\"logo logo-fallback\">REC</span>",
-        title: recordingTitle(recording),
-        meta: [recordingChannelName(recording), recordingWindow(recording), recordingStatus(recording)].filter(Boolean).join(" - "),
-        action: playbackURL ? "Play" : "Saved"
-      };
-    }) });
-  }
   return sections.filter(function(section) { return section.rows.length; });
 }
 
@@ -1174,12 +1128,10 @@ async function playOnDemand(title, gatewayURL) {
   }
 }
 function renderSearchResultRow(row) {
-  const record = row.recordable ? "<button class=\"search-result-record\" type=\"button\" data-schedule-channel=\"" + escapeHTML(row.channelId || "") + "\" data-schedule-program=\"" + escapeHTML(row.programId || "") + "\">Record</button>" : "";
-  return "<div class=\"search-result-row\"><button class=\"search-result\" type=\"button\" " + (row.attrs || "") + (row.disabled ? " disabled" : "") + "><span class=\"search-result-art\">" + row.art + "</span><span class=\"search-result-main\"><strong>" + escapeHTML(row.title) + "</strong><small>" + escapeHTML(row.meta || "") + "</small></span><span class=\"search-result-action\">" + escapeHTML(row.action || "") + "</span></button>" + record + (row.favoriteChannelId ? channelFavoriteButton(row.favoriteChannelId, row.title) : "") + "</div>";
+  return "<div class=\"search-result-row\"><button class=\"search-result\" type=\"button\" " + (row.attrs || "") + (row.disabled ? " disabled" : "") + "><span class=\"search-result-art\">" + row.art + "</span><span class=\"search-result-main\"><strong>" + escapeHTML(row.title) + "</strong><small>" + escapeHTML(row.meta || "") + "</small></span><span class=\"search-result-action\">" + escapeHTML(row.action || "") + "</span></button>" + (row.favoriteChannelId ? channelFavoriteButton(row.favoriteChannelId, row.title) : "") + "</div>";
 }
 function renderSearchResultCard(row) {
-  const record = row.recordable ? "<button class=\"search-result-record\" type=\"button\" data-schedule-channel=\"" + escapeHTML(row.channelId || "") + "\" data-schedule-program=\"" + escapeHTML(row.programId || "") + "\">Record</button>" : "";
-  return "<div class=\"search-result-card\"><button class=\"search-result-card-main\" type=\"button\" " + (row.attrs || "") + (row.disabled ? " disabled" : "") + "><span class=\"search-result-card-art\">" + row.art + "</span><span class=\"search-result-card-copy\"><strong>" + escapeHTML(row.title) + "</strong><small>" + escapeHTML(row.meta || "") + "</small></span><span class=\"search-result-card-action\">" + escapeHTML(row.action || "") + "</span></button>" + record + "</div>";
+  return "<div class=\"search-result-card\"><button class=\"search-result-card-main\" type=\"button\" " + (row.attrs || "") + (row.disabled ? " disabled" : "") + "><span class=\"search-result-card-art\">" + row.art + "</span><span class=\"search-result-card-copy\"><strong>" + escapeHTML(row.title) + "</strong><small>" + escapeHTML(row.meta || "") + "</small></span><span class=\"search-result-card-action\">" + escapeHTML(row.action || "") + "</span></button>" + "</div>";
 }
 function renderSearchResults(query) {
   const sections = searchResultSections(query);
@@ -1313,10 +1265,7 @@ function renderProgramDiscoveryRow(program) {
     art: logoHTML(channel),
     title: program.title || "Untitled program",
     meta: [(programIsLive(program) ? "Live now" : dateTimeLabel(program.startUnix)), channel.name || ""].filter(Boolean).join(" - "),
-    action: "Details",
-    recordable: recordingSchedulingEnabled() && programIsUpcoming(program),
-    channelId: program.channelId,
-    programId: program.id || ""
+    action: "Details"
   });
 }
 function renderProgramDiscoveryCard(program) {
@@ -1326,10 +1275,7 @@ function renderProgramDiscoveryCard(program) {
     art: logoHTML(channel),
     title: program.title || "Untitled program",
     meta: [(programIsLive(program) ? "Live now" : dateTimeLabel(program.startUnix)), channel.name || ""].filter(Boolean).join(" - "),
-    action: "Details",
-    recordable: recordingSchedulingEnabled() && programIsUpcoming(program),
-    channelId: program.channelId,
-    programId: program.id || ""
+    action: "Details"
   });
 }
 function renderOnLaterPage() {
@@ -1356,7 +1302,7 @@ function renderOnLaterPage() {
   const passHTML = passes.length ? sectionHeader("Keyword Passes") + "<div class=\"keyword-pass-list\">" + passes.map(function(pass) {
     return "<div class=\"keyword-pass\"><button type=\"button\" data-search-recent=\"" + escapeHTML(pass.keyword) + "\"><strong>" + escapeHTML(pass.keyword) + "</strong><small>" + escapeHTML(String(onLaterPrograms().filter(function(program) { return lower(programSearchText(program)).indexOf(lower(pass.keyword)) !== -1; }).length)) + " matches</small></button><button type=\"button\" data-keyword-pass-remove=\"" + escapeHTML(pass.id) + "\">Remove</button></div>";
   }).join("") + "</div>" : "";
-  root.innerHTML = "<div class=\"search-page on-later-page\"><div class=\"search-hero\"><h2>On Later</h2><p>Upcoming guide content organized for watching and recording.</p></div>" + filters
+  root.innerHTML = "<div class=\"search-page on-later-page\"><div class=\"search-hero\"><h2>On Later</h2><p>Upcoming guide content organized for watching.</p></div>" + filters
     + (passHTML && (type === "all" || type === "passes") ? passHTML : "")
     + (airings.length && time !== "live" ? sectionHeader("Upcoming Airings") + "<div class=\"on-later-card-grid\">" + airings.map(function(group) {
       const first = group.programs[0] || {};
@@ -1377,78 +1323,10 @@ function uniqueEventChannels(channels) {
     return true;
   });
 }
-function loadEvents(force) {
-  if (state.eventsLoading) return Promise.resolve(state.events || { events: [], categories: [] });
-  if (state.events && !force) return Promise.resolve(state.events);
-  state.eventsLoading = true;
-  return getJSON("/dispatcharr/api/events" + (force && siloUserIsAdmin() ? "?refresh=1" : "")).then(function(payload) {
-    state.events = payload || { events: [], categories: [] };
-    delete state.events.error;
-    return state.events;
-  }).catch(function(error) {
-    if (!state.events) state.events = { events: [], categories: [], error: friendlyError(error, "Events could not be loaded.") };
-    else state.events.error = friendlyError(error, "Events could not be loaded.");
-    showAppToast("Could not refresh events.");
-    return state.events;
-  }).finally(function() {
-    state.eventsLoading = false;
-    if (state.view === "events") renderEventsPage();
-  });
-}
-function eventTabLabel(tab) {
-  return ({ live: "Live", upcoming: "Upcoming", all: "All" })[tab] || "Live";
-}
-function eventTabButtonsHTML() {
-  return ["upcoming", "live", "all"].map(function(tab) {
-    return "<button type=\"button\" data-event-tab=\"" + tab + "\" class=\"" + (state.eventsTab === tab ? "active" : "") + "\" aria-pressed=\"" + (state.eventsTab === tab ? "true" : "false") + "\">" + escapeHTML(eventTabLabel(tab)) + "</button>";
-  }).join("");
-}
-function renderEventTabFilters() {
-  return "<div class=\"sports-filter-row\"><div class=\"view-toggle\" aria-label=\"Events filter\">" + eventTabButtonsHTML() + "</div></div>";
-}
-function renderEventsPage() {
-  const root = byId("view");
-  if (!state.events && !state.eventsLoading) loadEvents(false);
-  renderSportsTopbarTabs();
-  const payload = state.events || { events: [], categories: [] };
-  const events = filteredBroadcastEvents(payload);
-  root.innerHTML = "<div class=\"sports-page\"><div class=\"sports-pinned\">" + renderEventTabFilters() + renderEventCategoryFilters(payload)
-    + recoveryPanelHTML(payload.error, "events")
-    + (state.eventsLoading && !events.length ? "<div class=\"empty\">Loading events...</div>" : "")
-    + "</div><div class=\"sports-score-scroll\">"
-    + (events.length ? "<div class=\"sports-board\">" + events.map(renderBroadcastEventCard).join("") + "</div>" : (!state.eventsLoading ? "<div class=\"empty\">No matching events.</div>" : ""))
-    + "</div>"
-    + "</div>";
-}
-function renderEventCategoryFilters(payload) {
-  const categories = items(payload && payload.categories);
-  if (!categories.length) return "";
-  const chips = ["<button class=\"chip" + (!state.eventCategory ? " active" : "") + "\" data-event-category=\"\">All events</button>"].concat(categories.map(function(category) {
-    const label = category.name || category.id || "Events";
-    return "<button class=\"chip" + (state.eventCategory === category.id ? " active" : "") + "\" data-event-category=\"" + escapeHTML(category.id) + "\">" + escapeHTML(label) + "</button>";
-  }));
-  return "<div class=\"sports-leagues\">" + chips.join("") + "</div>";
-}
 function recoveryPanelHTML(error, kind) {
   if (!error) return "";
-  const label = kind === "sports" ? "sports" : "events";
+  const label = "sports";
   return '<div class="recovery-panel"><span role="status" aria-live="polite">' + escapeHTML(error) + "</span><div class=\"recovery-actions\"><button type=\"button\" data-recovery-retry=\"" + label + "\" aria-label=\"Retry loading " + label + "\">Retry</button><button type=\"button\" data-recovery-reload=\"true\" aria-label=\"Reload Live TV\">Reload</button></div></div>";
-}
-function eventStatusLabel(event) {
-  if (event.live) return "Live";
-  if (event.completed) return "Ended";
-  if (event.startUnix) return sportsDateLabel(event.startUnix);
-  return "Time TBD";
-}
-function setEventTab(tab) {
-  state.eventsTab = tab || "live";
-  state.expandedEvents = {};
-  renderEventsPage();
-}
-function setEventCategory(categoryID) {
-  state.eventCategory = categoryID || "";
-  state.expandedEvents = {};
-  renderEventsPage();
 }
 function favoriteCards(channels, hasFavorites) {
   if (!channels.length) {
@@ -1807,142 +1685,8 @@ function renderCategoryBrowserChannels(channels) {
     return "<button class=\"category-channel-card\" data-channel=\"" + escapeHTML(channel.id) + "\">" + logoHTML(channel) + "<strong>" + escapeHTML(categoryChannelName(channel)) + "</strong><span>" + escapeHTML(channelProgramSubtitle(channel)) + "</span></button>";
   }).join("") + "</div>";
 }
-function recordingCustom(recording) {
-  return recording && recording.custom_properties && typeof recording.custom_properties === "object" ? recording.custom_properties : {};
-}
-function recordingProgram(recording) {
-  const custom = recordingCustom(recording);
-  return custom.program && typeof custom.program === "object" ? custom.program : {};
-}
-function recordingStatus(recording) {
-  const custom = recordingCustom(recording);
-  const now = Date.now();
-  const start = Date.parse(recording.start_time || custom.start_time || "");
-  const end = Date.parse(recording.end_time || custom.end_time || "");
-  if (custom.status) return String(custom.status);
-  if (!Number.isNaN(start) && start > now) return "upcoming";
-  if (!Number.isNaN(start) && !Number.isNaN(end) && start <= now && end >= now) return "recording";
-  return "completed";
-}
-function recordingTitle(recording) {
-  const custom = recordingCustom(recording);
-  const program = recordingProgram(recording);
-  return custom.title || program.title || custom.file_name || "Untitled recording";
-}
-function recordingChannelName(recording) {
-  const custom = recordingCustom(recording);
-  const program = recordingProgram(recording);
-  return custom.channel_name || program.channel || program.channel_name || "Dispatcharr";
-}
-function recordingTimeLabel(value) {
-  const date = new Date(value || "");
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-function recordingWindow(recording) {
-  const start = recordingTimeLabel(recording.start_time);
-  const end = recordingTimeLabel(recording.end_time);
-  if (start && end) return start + " - " + end;
-  return start || end || "Time unavailable";
-}
-function normalizeRecordings(payload) {
-  if (!payload || !payload.available) return [];
-  return items(payload.items).slice().sort(function(a, b) {
-    const aTime = Date.parse(a.start_time || "");
-    const bTime = Date.parse(b.start_time || "");
-    return (Number.isNaN(bTime) ? 0 : bTime) - (Number.isNaN(aTime) ? 0 : aTime);
-  });
-}
-function recordingPlaybackURL(recording) {
-  const silo = recording && recording._silo ? recording._silo : {};
-  return silo.playback_url || "";
-}
-function recordingMatchesQuery(recording) {
-  if (!state.query) return true;
-  const haystack = [recordingTitle(recording), recordingChannelName(recording), recordingStatus(recording)].join(" ").toLowerCase();
-  return haystack.indexOf(lower(state.query)) !== -1;
-}
-function renderRecordingCard(recording) {
-  const status = recordingStatus(recording).toLowerCase();
-  const playbackURL = recordingPlaybackURL(recording);
-  const action = playbackURL ? "<button class=\"recording-action\" data-recording-playback=\"" + escapeHTML(playbackURL) + "\">" + icon("play") + "<span>Playback</span></button>" : "";
-  return "<div class=\"recording-card\"><span><strong>" + escapeHTML(recordingTitle(recording)) + "</strong><span class=\"recording-meta\">" + escapeHTML(recordingChannelName(recording) + " - " + recordingWindow(recording)) + "</span></span><div class=\"recording-actions\">" + action + "<span class=\"recording-badge " + escapeHTML(status) + "\">" + escapeHTML(status.split("_").join(" ")) + "</span></div></div>";
-}
-function renderRecordingSection(title, recordings) {
-  if (!recordings.length) return "";
-  return sectionHeader(title) + "<div class=\"recording-list\">" + recordings.map(renderRecordingCard).join("") + "</div>";
-}
-function loadRecordings(force) {
-  if (!dvrEnabled()) {
-    state.recordings = { available: false, reason: "Recordings require Dispatcharr Direct Connect.", items: [] };
-    return;
-  }
-  if (state.recordingsLoading || (state.recordings && !force)) return;
-  state.recordingsLoading = true;
-  getJSON("/dispatcharr/api/recordings").then(function(payload) {
-    state.recordings = payload;
-  }).catch(function(error) {
-    state.recordings = { available: false, reason: "Unable to load Dispatcharr recordings.", items: [] };
-  }).finally(function() {
-    state.recordingsLoading = false;
-    if (state.view === "recordings" || state.view === "search" || state.view === "onlater") render();
-  });
-}
 function programByID(channelID, programID) {
   return programsFor(channelID).find(function(program) { return String(program.id || "") === String(programID || ""); }) || null;
-}
-function scheduleProgram(channelID, programID, button) {
-  if (!dvrEnabled()) {
-    showAppToast(sourceMode() === "direct_login" ? "Recordings are turned off by the Live TV admin." : "Recordings require Dispatcharr Direct Connect.");
-    return;
-  }
-  if (!recordingSchedulingEnabled()) {
-    showAppToast(recordingScheduleReason());
-    return;
-  }
-  const channel = channelByID(channelID);
-  const program = programByID(channelID, programID);
-  if (!channel || !program) {
-    showAppToast("Could not find that guide entry.");
-    return;
-  }
-  if (button) button.disabled = true;
-  postJSON("/dispatcharr/api/recordings", {
-    channelId: channel.id,
-    programId: program.id || "",
-    title: program.title || channel.name || "Recording",
-    description: program.description || "",
-    startUnix: program.startUnix || 0,
-    endUnix: program.endUnix || 0
-  }).then(function() {
-    state.recordings = null;
-    loadRecordings(true);
-    showAppToast("Recording scheduled in Dispatcharr.");
-  }).catch(function(error) {
-    const rawMessage = String(error && error.message ? error.message : error || "");
-    const lowerMessage = rawMessage.toLowerCase();
-    const status = Number(error && error.status || 0);
-    if (status === 403
-      || lowerMessage.indexOf("admin account or api key") >= 0
-      || lowerMessage.indexOf("request failed (403)") >= 0
-      || lowerMessage.indexOf("unexpected status 403") >= 0
-      || lowerMessage.indexOf("forbidden") >= 0
-      || lowerMessage.indexOf("permission") >= 0) {
-      state.recordingCapability = { available: true, canSchedule: false, reason: "Scheduling requires a Dispatcharr admin account or Admin API Key." };
-      render();
-      renderProgramDetailsModal();
-      showAppToast(state.recordingCapability.reason);
-      return;
-    }
-    const message = readableError(error);
-    if (status === 401 || message.toLowerCase().indexOf("session expired") >= 0) {
-      showAppToast(message);
-      return;
-    }
-    showAppToast("Dispatcharr could not schedule that recording.");
-  }).finally(function() {
-    if (button) button.disabled = false;
-  });
 }
 function programDetailTags(program, channel) {
   const tags = [];
@@ -1960,31 +1704,6 @@ function programDurationLabel(seconds) {
   if (hours && remainder) return hours + " hr " + remainder + " min";
   if (hours) return hours + (hours === 1 ? " hr" : " hrs");
   return minutes + " min";
-}
-function renderRecordingsPage() {
-  const root = byId("view");
-  if (!state.recordings) {
-    root.innerHTML = sectionHeader("Recordings") + "<div class=\"empty\">Loading Dispatcharr recordings...</div>";
-    loadRecordings(false);
-    return;
-  }
-  const toolbar = "<div class=\"recording-toolbar\"><button class=\"recording-refresh\" data-recordings-refresh=\"true\">Refresh recordings</button></div>";
-  if (!state.recordings.available) {
-    root.innerHTML = toolbar + sectionHeader("Recordings") + "<div class=\"empty\">" + escapeHTML(state.recordings.reason || "Recordings are not available for this connection mode.") + "</div>";
-    return;
-  }
-  const recordings = normalizeRecordings(state.recordings).filter(recordingMatchesQuery);
-  const active = recordings.filter(function(recording) { return recordingStatus(recording).toLowerCase() === "recording"; });
-  const upcoming = recordings.filter(function(recording) { return recordingStatus(recording).toLowerCase() === "upcoming"; });
-  const completed = recordings.filter(function(recording) {
-    const status = recordingStatus(recording).toLowerCase();
-    return status !== "recording" && status !== "upcoming";
-  });
-  root.innerHTML = toolbar
-    + renderRecordingSection("Recording now", active)
-    + renderRecordingSection("Upcoming", upcoming)
-    + renderRecordingSection("Completed", completed.slice(0, 80))
-    + (!recordings.length ? "<div class=\"empty\">No Dispatcharr recordings found.</div>" : "");
 }
 function currentProgram(channel) {
   if (!channel) return null;
@@ -2159,7 +1878,6 @@ function applyProfileSelection(selection) {
   state.guideWindowStart = -1;
   state.guideWindowEnd = -1;
   state.sportsExpandedEvents = {};
-  state.expandedEvents = {};
   if (state.category && !categoryName(state.category)) state.category = "";
   savePrefs();
   render();
@@ -2605,14 +2323,6 @@ document.addEventListener("click", function(event) {
     handlePlayerAction(playerTarget.getAttribute("data-player-action"), playerTarget);
     return;
   }
-  const recordingsRefresh = event.target.closest("[data-recordings-refresh]");
-  if (recordingsRefresh) {
-    event.preventDefault();
-    state.recordings = null;
-    loadRecordings(true);
-    renderRecordingsPage();
-    return;
-  }
   const guideRefresh = event.target.closest("[data-guide-refresh]");
   if (guideRefresh) {
     event.preventDefault();
@@ -2630,21 +2340,6 @@ document.addEventListener("click", function(event) {
         });
       });
       renderSportsPage();
-      return;
-    }
-    if (state.view === "events") {
-      const buttons = Array.prototype.slice.call(document.querySelectorAll("[data-guide-refresh]"));
-      buttons.forEach(function(button) {
-        button.classList.add("is-loading");
-        button.disabled = true;
-      });
-      loadEvents(true).finally(function() {
-        buttons.forEach(function(button) {
-          button.classList.remove("is-loading");
-          button.disabled = false;
-        });
-      });
-      renderEventsPage();
       return;
     }
     refreshGuideBlockData();
@@ -2673,12 +2368,6 @@ document.addEventListener("click", function(event) {
     const channel = channelByID(channelID);
     closeProgramDetails();
     if (channel) playOnDemand(channel.name || "Replay", "/dispatcharr/catchup/stream?channel_id=" + encodeURIComponent(channelID || "") + "&start_unix=" + encodeURIComponent(start || "") + "&end_unix=" + encodeURIComponent(end || ""));
-    return;
-  }
-  const programDetailSchedule = event.target.closest("[data-program-detail-schedule]");
-  if (programDetailSchedule) {
-    event.preventDefault();
-    scheduleProgram(programDetailSchedule.getAttribute("data-program-detail-schedule"), programDetailSchedule.getAttribute("data-program-detail-program"), programDetailSchedule);
     return;
   }
   const programDetailTarget = event.target.closest("[data-program-detail-channel]");
@@ -2818,9 +2507,7 @@ document.addEventListener("click", function(event) {
   const recoveryRetry = event.target.closest("[data-recovery-retry]");
   if (recoveryRetry) {
     event.preventDefault();
-    const kind = recoveryRetry.getAttribute("data-recovery-retry");
-    if (kind === "sports") loadSports(true);
-    else loadEvents(true);
+    loadSports(true);
     return;
   }
   const recoveryReload = event.target.closest("[data-recovery-reload]");
@@ -2839,31 +2526,6 @@ document.addEventListener("click", function(event) {
   if (sportsFavorite) {
     event.preventDefault();
     toggleSportsTeamFavorite(sportsFavorite.getAttribute("data-sports-favorite-team"), sportsFavorite.getAttribute("data-sports-favorite-enabled") === "true");
-    return;
-  }
-  const eventTab = event.target.closest("[data-event-tab]");
-  if (eventTab) {
-    event.preventDefault();
-    setEventTab(eventTab.getAttribute("data-event-tab"));
-    return;
-  }
-  const eventCategory = event.target.closest("[data-event-category]");
-  if (eventCategory) {
-    event.preventDefault();
-    setEventCategory(eventCategory.getAttribute("data-event-category"));
-    return;
-  }
-  const eventExpand = event.target.closest("[data-event-expand]");
-  if (eventExpand) {
-    event.preventDefault();
-    toggleBroadcastEventChannels(eventExpand.getAttribute("data-event-expand"));
-    return;
-  }
-  const recordingPlayback = event.target.closest("[data-recording-playback]");
-  if (recordingPlayback) {
-    event.preventDefault();
-    const url = recordingPlayback.getAttribute("data-recording-playback");
-    if (url) window.open(url, "_blank", "noopener");
     return;
   }
   const vodPlayback = event.target.closest("[data-vod-playback]");
@@ -2891,13 +2553,6 @@ document.addEventListener("click", function(event) {
     const detail = state.seriesDetail || {};
     const episodeID = episodePlayback.getAttribute("data-episode-playback");
     playOnDemand(episodePlayback.textContent || "Episode", "/dispatcharr/episode/stream?series_id=" + encodeURIComponent(detail.seriesID || "") + "&episode_id=" + encodeURIComponent(episodeID || ""));
-    return;
-  }
-  const scheduleTarget = event.target.closest("[data-schedule-channel]");
-  if (scheduleTarget) {
-    event.preventDefault();
-    event.stopPropagation();
-    scheduleProgram(scheduleTarget.getAttribute("data-schedule-channel"), scheduleTarget.getAttribute("data-schedule-program"), scheduleTarget);
     return;
   }
   const customGroupAction = event.target.closest("[data-custom-group-action]");
@@ -3141,11 +2796,6 @@ document.addEventListener("change", function(event) {
   const adminECMField = event.target.getAttribute("data-admin-ecm-field");
   if (adminECMField) {
     updateAdminECMField(adminECMField, event.target);
-    return;
-  }
-  const adminRecordingField = event.target.getAttribute("data-admin-recording-field");
-  if (adminRecordingField) {
-    updateAdminRecordingField(adminRecordingField, event.target);
     return;
   }
   const adminPlayerField = event.target.getAttribute("data-admin-player-field");
@@ -3416,14 +3066,6 @@ function myTVFollowedPeople() {
   });
 }
 
-function myTVFeaturedEvents() {
-  const followed = Object.assign({}, adminFeaturedEventMap(), featuredEventMap());
-  const now = Math.floor(Date.now() / 1000);
-  return items(state.events && state.events.events).filter(function(event) {
-    return followed[event.id] && (!event.completed || Number(event.endUnix || 0) >= now - 3 * 3600);
-  }).sort(function(left, right) { return Number(left.startUnix || 0) - Number(right.startUnix || 0); }).slice(0, 12);
-}
-
 function myTVFollowingCard(kind, entity) {
   const isLeague = kind === "league";
   const id = String(entity.id || "");
@@ -3456,9 +3098,6 @@ function myTVSearchResults(query) {
   const guideTitles = rankedSearchMatches(distinctOnLaterPrograms(programsFor("").filter(function(program) {
     return !programIsGuidePlaceholder(program) && Number(program.endUnix || 0) >= Math.floor(Date.now() / 1000);
   })), function(program) { return searchMatchScore(program.title, programSearchText(program), query); }, 10);
-  const events = rankedSearchMatches(items(state.events && state.events.events), function(event) {
-    return searchMatchScore(event.name || event.shortName, [event.categoryName, event.description, event.keyword].join(" "), query);
-  }, 8);
   const passSaved = keywordPasses().some(function(pass) { return lower(pass.keyword) === lower(query); });
   const trackQuery = people.length || leagues.length ? "" : "<button class=\"my-tv-track-query\" type=\"button\" data-keyword-pass-add=\"" + escapeHTML(query) + "\"" + (passSaved ? " disabled" : "") + ">" + icon(passSaved ? "check" : "plus") + "<span><strong>" + (passSaved ? "Tracking this search" : "Track “" + escapeHTML(query) + "”") + "</strong><small>Watch future guide listings for a match</small></span></button>";
   const personRows = people.map(function(team) {
@@ -3475,14 +3114,10 @@ function myTVSearchResults(query) {
     const channel = channelByID(program.channelId) || {};
     return "<article class=\"my-tv-result\"><span class=\"my-tv-result-mark\">" + logoHTML(channel) + "</span><span><strong>" + escapeHTML(program.title || "Program") + "</strong><small>" + escapeHTML([dateTimeLabel(program.startUnix), channel.name].filter(Boolean).join(" · ")) + "</small></span><button type=\"button\" data-keyword-pass-add=\"" + escapeHTML(program.title || "") + "\"" + (saved ? " disabled" : "") + ">" + (saved ? "Tracking" : "Track") + "</button></article>";
   });
-  const eventRows = events.map(function(event) {
-    const followed = !!(featuredEventMap()[event.id] || adminFeaturedEventMap()[event.id]);
-    return "<article class=\"my-tv-result\"><span class=\"my-tv-result-mark\">" + icon("calendar") + "</span><span><strong>" + escapeHTML(event.shortName || event.name || "Event") + "</strong><small>" + escapeHTML([event.categoryName, eventStatusLabel(event)].filter(Boolean).join(" · ")) + "</small></span><button type=\"button\" data-event-feature=\"" + escapeHTML(event.id || "") + "\"" + (adminFeaturedEventMap()[event.id] ? " disabled" : "") + ">" + (followed ? "Following" : "Follow") + "</button></article>";
-  });
   const channelRows = rankedSearchMatches(searchableChannels(), function(channel) {
     return searchMatchScore(channel.name, [channel.number, channel.categoryName].join(" "), query);
   }, 12).map(myTVChannelRow);
-  const groups = [["Channels", channelRows], ["Teams & fighters", personRows], ["Leagues", leagueRows], ["From the guide", titleRows], ["Events", eventRows]].filter(function(group) { return group[1].length; });
+  const groups = [["Channels", channelRows], ["Teams & fighters", personRows], ["Leagues", leagueRows], ["From the guide", titleRows]].filter(function(group) { return group[1].length; });
   const catalogNote = state.myTVTeamCatalogLoading && !people.length && !leagues.length ? "<p class=\"my-tv-search-note\">Searching team rosters…</p>" : "";
   return "<section class=\"my-tv-search-results\">" + trackQuery + catalogNote + (groups.length ? groups.map(function(group) { return "<div><h3>" + escapeHTML(group[0]) + "</h3><div class=\"my-tv-result-list\">" + group[1].join("") + "</div></div>"; }).join("") : "<p class=\"my-tv-search-note\">No current listings match yet. Track the search and My TV will watch future guide updates.</p>") + "</section>";
 }
@@ -3585,8 +3220,6 @@ function dedupeChannels(channels) {
   });
 }
 
-function featuredEventMap() { return prefs().featuredEvents || {}; }
-
 function distinctOnLaterPrograms(programs) {
   const seen = {};
   return items(programs).filter(function(program) {
@@ -3629,13 +3262,8 @@ function appRouteHash(snapshot) {
     else if (snapshot.sportsLeague) route += "/league/" + appRoutePart(snapshot.sportsLeague);
     return route;
   }
-  if (snapshot.view === "events") {
-    let route = "#/events/" + appRoutePart(snapshot.eventsTab || "upcoming");
-    if (snapshot.eventCategory) route += "/category/" + appRoutePart(snapshot.eventCategory);
-    return route;
-  }
   if (snapshot.view === "live" && snapshot.category) return "#/channels/" + appRoutePart(snapshot.category);
-  const view = ["home", "channels", "live", "favorites", "guide", "mytv", "search", "recordings", "settings", "multiview"].indexOf(snapshot.view) !== -1 ? snapshot.view : "home";
+  const view = ["home", "channels", "live", "favorites", "guide", "mytv", "search", "settings", "multiview"].indexOf(snapshot.view) !== -1 ? snapshot.view : "home";
   return "#/" + view;
 }
 // External links from provider data must be absolute https URLs; anything
@@ -3663,14 +3291,6 @@ function onLaterShelfKey(title) {
 
 function channelGroupsInSideMenu() { return adminSettings().sideMenuMode === "channels"; }
 
-function eventsNavAvailable() {
-  if (!state.events) return true;
-  if (state.eventsLoading) return true;
-  return items(state.events.events).some(function(event) {
-    return uniqueEventChannels(event.channels).length > 0;
-  });
-}
-
 function channelLogicalKey(channel) {
   if (!channel) return "";
   const guideID = lower(channel.guideId).trim();
@@ -3692,8 +3312,6 @@ function appRouteSnapshot() {
     sportsTab: state.sportsTab || "live",
     sportsLeague: state.sportsLeague || "",
     sportsEvent: state.sportsSelectedEventID || "",
-    eventsTab: state.eventsTab || "upcoming",
-    eventCategory: state.eventCategory || "",
     adminTab: state.adminTab || "source",
     channelID: state.view === "player" && state.currentChannel ? state.currentChannel.id : ""
   };

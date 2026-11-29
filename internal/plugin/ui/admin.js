@@ -256,14 +256,6 @@ function updateAdminECMField(field, target) {
   markAdminSettingsDraft();
   renderAdminPage();
 }
-function updateAdminRecordingField(field, target) {
-  const settings = state.adminCategorySettings || defaultAdminCategorySettings();
-  if (field === "default") settings.allowRecordingsByDefault = !!target.checked;
-  state.adminCategorySettings = settings;
-  normalizeAdminCategorySettings();
-  markAdminSettingsDraft();
-  renderAdminPage();
-}
 function updateAdminPlayerField(field, target) {
   const settings = state.adminCategorySettings || defaultAdminCategorySettings();
   if (field === "sports") settings.sportsFirstPlayerEnabled = !!target.checked;
@@ -613,15 +605,6 @@ function renderAdminSettingsTab() {
     + "<div class=\"settings-card organization-card\"><div class=\"settings-card-head\"><div><h2>Category organization</h2><p>Choose how provider categories become folders in Xtream for Silo.</p></div></div><section class=\"organization-section\"><div id=\"admin-category-settings\" class=\"settings-list\"></div></section><section class=\"organization-section organization-alias-section\"><div class=\"organization-section-head\"><div><h3>Alternate paths</h3><p>Show a provider category in another location without changing the source.</p></div></div><div id=\"admin-category-alias-settings\" class=\"settings-list\"></div></section></div>"
     + "";
 }
-function renderAdminRecordingSettings() {
-  const root = byId("admin-recording-settings");
-  if (!root) return;
-  const settings = adminSettings();
-  const available = !!(state.app && state.app.capabilities && state.app.capabilities.recordings && isDispatcharrDirectSource());
-  const canSchedule = recordingSchedulingEnabled();
-  const description = !available ? "Recordings require Dispatcharr Direct Connect." : (canSchedule ? "Show recording controls for Dispatcharr Direct users." : recordingScheduleReason());
-  root.innerHTML = "<label class=\"settings-row compact-row\"><span><strong>Allow recordings by default</strong><small>" + escapeHTML(description) + "</small></span><input type=\"checkbox\" data-admin-recording-field=\"default\"" + (settings.allowRecordingsByDefault !== false ? " checked" : "") + (canSchedule ? "" : " disabled") + "></label>";
-}
 function renderAdminPlayerSettings() {
   const root = byId("admin-player-settings");
   if (!root) return;
@@ -790,17 +773,7 @@ function updateAdminEventKeywords(index, field, value) {
   rows[index] = Object.assign({}, rows[index], update);
   settings.eventKeywords = rows;
   state.adminCategorySettings = settings;
-  state.events = null;
   markAdminSettingsDraft();
-}
-
-function adminFeaturedEventMap() {
-  const featured = {};
-  items(adminSettings().featuredEventIds).forEach(function(id) {
-    id = String(id || "").trim();
-    if (id) featured[id] = true;
-  });
-  return featured;
 }
 
 function adminSportsGuidePolicy(settings) {
