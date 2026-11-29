@@ -2902,11 +2902,17 @@ func TestHTTPRoutesServerStreamUsesStickyAccountLeaseFromWatchSession(t *testing
 		if queryErr != nil {
 			t.Fatalf("build stream query: %v", queryErr)
 		}
+		// The route itself never hands a credentialed TS URL to the browser, so the
+		// account the session is pinned to is checked at the resolver it uses.
 		response, err := server.Handle(context.Background(), &pluginv1.HandleHTTPRequest{Method: http.MethodGet, Path: "/xtream/stream", Query: query})
-		if err != nil || response.GetStatusCode() != http.StatusFound {
-			t.Fatalf("resolve stream: status=%d err=%v body=%s", response.GetStatusCode(), err, response.GetBody())
+		if err != nil || response.GetStatusCode() != http.StatusUnprocessableEntity || response.GetHeaders()["location"] != "" {
+			t.Fatalf("direct stream route must refuse credentialed TS: status=%d err=%v body=%s", response.GetStatusCode(), err, response.GetBody())
 		}
-		return response.GetHeaders()["location"]
+		location, err := server.resolveStreamURL("xtream:frost:101", sessionID)
+		if err != nil {
+			t.Fatalf("resolve stream: %v", err)
+		}
+		return location
 	}
 	firstSession := start()
 	secondSession := start()
@@ -3407,11 +3413,12 @@ func TestHTTPRoutesServerStreamXtreamRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stream route: %v", err)
 	}
-	if response.GetStatusCode() != 302 {
-		t.Fatalf("expected 302, got %d", response.GetStatusCode())
+	// A credentialed MPEG-TS URL is never redirected to the browser.
+	if response.GetStatusCode() != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d", response.GetStatusCode())
 	}
-	if !strings.Contains(response.GetHeaders()["location"], "/live/demo/secret/1001") {
-		t.Fatalf("unexpected location header: %q", response.GetHeaders()["location"])
+	if location := response.GetHeaders()["location"]; location != "" || strings.Contains(string(response.GetBody()), "secret") {
+		t.Fatalf("response leaked the provider URL: %q %s", location, response.GetBody())
 	}
 }
 
@@ -3480,28 +3487,21 @@ func TestHTTPRoutesServerRelaysXtreamHLSWithoutExposingUpstream(t *testing.T) {
 func TestHTTPRoutesServerStreamPreservesBrowserPlaybackQuery(t *testing.T) {
 	t.Parallel()
 
+	// Only credential-free URLs are redirected, so the query is preserved on one.
 	store := cache.NewStore()
 	store.Replace(cache.Snapshot{
 		Catalog: model.CatalogState{
-			Source: model.LiveTVSource(model.SourceModeXtream),
+			Source: model.LiveTVSource(model.SourceModeM3UXMLTV),
 			Channels: []model.Channel{
-				{ID: "xtream:1001", Name: "News HD"},
+				{ID: "m3u:news", Name: "News HD", StreamURL: "https://cdn.example.com/channels/news.ts"},
 			},
 		},
 	})
 	server := NewHTTPRoutesServerWithSettings(store, func() config.Settings {
-		return config.Settings{
-			SourceMode:       config.SourceModeXtream,
-			XtreamBaseURL:    "https://dispatcharr.example.com",
-			XtreamUsername:   "demo",
-			XtreamPassword:   "secret",
-			XtreamLiveFormat: "ts",
-			ChannelRefreshH:  config.DefaultChannelRefreshHours,
-			EPGRefreshH:      config.DefaultEPGRefreshHours,
-		}
+		return config.Settings{SourceMode: config.SourceModeM3UXMLTV, ChannelRefreshH: config.DefaultChannelRefreshHours, EPGRefreshH: config.DefaultEPGRefreshHours}
 	})
 	query, _ := structpb.NewStruct(map[string]any{
-		"channel_id":     "xtream:1001",
+		"channel_id":     "m3u:news",
 		"output_profile": "2",
 	})
 
@@ -3510,8 +3510,8 @@ func TestHTTPRoutesServerStreamPreservesBrowserPlaybackQuery(t *testing.T) {
 		t.Fatalf("stream route: %v", err)
 	}
 	location := response.GetHeaders()["location"]
-	if !strings.Contains(location, "output_profile=2") {
-		t.Fatalf("expected browser playback query in location header: %q", location)
+	if response.GetStatusCode() != http.StatusFound || !strings.Contains(location, "output_profile=2") {
+		t.Fatalf("expected browser playback query in location header: %d %q", response.GetStatusCode(), location)
 	}
 }
 

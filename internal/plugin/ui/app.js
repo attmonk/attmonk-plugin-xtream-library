@@ -1111,10 +1111,30 @@ async function openSeriesDetail(seriesID) {
   if (state.view === "series-detail") render();
 }
 
+// catchupGatewayURL builds the player URL for a catch-up replay. The shared
+// player starts a media session from its channel_id, which here is
+// "catchup:<channel id>:<start unix>:<duration minutes>"; the server parses it
+// strictly (parseCatchupChannelInput in catchup.go). Returns "" for input the
+// server would refuse.
+function catchupGatewayURL(channelID, startUnix, endUnix) {
+  const number = /^[1-9][0-9]{0,11}$/;
+  channelID = String(channelID || "");
+  startUnix = String(startUnix || "");
+  endUnix = String(endUnix || "");
+  if (!channelID || !number.test(startUnix) || !number.test(endUnix)) return "";
+  const start = Number(startUnix);
+  const end = Number(endUnix);
+  if (end <= start) return "";
+  const duration = Math.ceil((end - start) / 60);
+  if (duration < 1 || duration > 44640) return "";
+  return "/dispatcharr/stream?channel_id=" + encodeURIComponent("catchup:" + channelID + ":" + start + ":" + duration);
+}
 async function playOnDemand(title, gatewayURL) {
   if (!gatewayURL) return;
   capturePlayerReturnContext();
   state.playerRetry = function() { playOnDemand(title, gatewayURL); };
+  // Started from inside the live player, the live watch session would keep its provider account leased.
+  stopCurrentWatch("on_demand");
   stopTimeShiftSession();
   state.currentChannel = { id: "ondemand:" + title, name: title || "On Demand", categoryName: "On Demand", streamFormat: "" };
   state.view = "player";
@@ -2367,7 +2387,13 @@ document.addEventListener("click", function(event) {
     const end = catchupTarget.getAttribute("data-catchup-end");
     const channel = channelByID(channelID);
     closeProgramDetails();
-    if (channel) playOnDemand(channel.name || "Replay", "/dispatcharr/catchup/stream?channel_id=" + encodeURIComponent(channelID || "") + "&start_unix=" + encodeURIComponent(start || "") + "&end_unix=" + encodeURIComponent(end || ""));
+    if (channel) {
+      // Catch-up plays through the live media session, so the provider URL
+      // (which carries the account credentials) never reaches the browser.
+      const gatewayURL = catchupGatewayURL(channelID, start, end);
+      if (gatewayURL) playOnDemand(channel.name || "Replay", gatewayURL);
+      else showAppToast("This replay could not be started.");
+    }
     return;
   }
   const programDetailTarget = event.target.closest("[data-program-detail-channel]");

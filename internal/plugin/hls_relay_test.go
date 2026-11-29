@@ -240,7 +240,7 @@ func directURLRouteRequests() map[string]*pluginv1.HandleHTTPRequest {
 	}
 }
 
-func TestDirectProviderURLsSettingGatesCredentialedNonHLSStreams(t *testing.T) {
+func TestDirectProviderURLsSettingGatesCredentialedMoviesAndSeriesOnly(t *testing.T) {
 	t.Parallel()
 
 	on, off := true, false
@@ -251,6 +251,15 @@ func TestDirectProviderURLsSettingGatesCredentialedNonHLSStreams(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s/%s: %v", name, kind, err)
 			}
+			body := string(response.GetBody())
+			if kind != "vod" {
+				// Live TS and catch-up never redirect to the provider, whatever the setting.
+				if response.GetStatusCode() != http.StatusUnprocessableEntity || response.GetHeaders()["location"] != "" ||
+					strings.Contains(body, "secret") || !strings.Contains(body, `"code":"stream_requires_relay"`) {
+					t.Fatalf("%s/%s: expected relay-only 422, got %d %v %s", name, kind, response.GetStatusCode(), response.GetHeaders(), body)
+				}
+				continue
+			}
 			if allow == nil || *allow {
 				if response.GetStatusCode() != http.StatusFound || !strings.Contains(response.GetHeaders()["location"], "/demo/secret/") {
 					t.Fatalf("%s/%s: expected credentialed redirect, got %d %v", name, kind, response.GetStatusCode(), response.GetHeaders())
@@ -260,7 +269,6 @@ func TestDirectProviderURLsSettingGatesCredentialedNonHLSStreams(t *testing.T) {
 			if response.GetStatusCode() != http.StatusUnprocessableEntity || response.GetHeaders()["location"] != "" {
 				t.Fatalf("%s/%s: expected 422, got %d %v", name, kind, response.GetStatusCode(), response.GetHeaders())
 			}
-			body := string(response.GetBody())
 			if strings.Contains(body, "secret") || !strings.Contains(body, `"code":"stream_requires_hls"`) || !strings.Contains(body, `"ok":false`) {
 				t.Fatalf("%s/%s: unexpected 422 body %s", name, kind, body)
 			}

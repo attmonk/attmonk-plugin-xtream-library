@@ -2,10 +2,12 @@ package plugin
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -415,30 +417,34 @@ func (s *HTTPRoutesServer) Handle(ctx context.Context, request *pluginv1.HandleH
 		if strings.HasPrefix(channelID, "xtream:") && publicStreamFormat(streamURL) == "hls" {
 			return s.relay.start(ctx, streamURL, s.relayConfiguredHosts(), request)
 		}
-		return s.serveProviderStream(ctx, streamURL, request)
+		return s.serveLiveOrArchiveStream(ctx, streamURL, request)
 	case "/dispatcharr/vod/stream":
 		s.ensureCatalogHydrated(ctx)
 		itemID := queryValue(request, "item_id")
 		if strings.TrimSpace(itemID) == "" {
 			return textResponse(http.StatusBadRequest, "missing item_id query parameter"), nil
 		}
-		streamURL, err := s.resolveVODStreamURL(ctx, itemID)
+		leaseID := onDemandLeaseID(request, "vod", itemID)
+		streamURL, err := s.resolveVODStreamURL(ctx, itemID, leaseID)
 		if err != nil {
-			return textResponse(http.StatusNotFound, err.Error()), nil
+			return onDemandResolveErrorResponse(err), nil
 		}
-		return s.serveProviderStream(ctx, streamURL, request)
+		return s.serveOnDemandStream(ctx, streamURL, leaseID, request)
 	case "/dispatcharr/episode/stream":
-		streamURL, err := s.resolveEpisodeStreamURL(ctx, queryValue(request, "series_id"), queryValue(request, "episode_id"))
+		leaseID := onDemandLeaseID(request, "episode", queryValue(request, "series_id")+"/"+queryValue(request, "episode_id"))
+		streamURL, err := s.resolveEpisodeStreamURL(ctx, queryValue(request, "series_id"), queryValue(request, "episode_id"), leaseID)
 		if err != nil {
-			return textResponse(http.StatusNotFound, err.Error()), nil
+			return onDemandResolveErrorResponse(err), nil
 		}
-		return s.serveProviderStream(ctx, streamURL, request)
+		return s.serveOnDemandStream(ctx, streamURL, leaseID, request)
 	case "/dispatcharr/catchup/stream":
-		streamURL, err := s.resolveCatchupStreamURL(request)
+		// The web player starts catch-up as a media session (see catchup.go).
+		// This route only relays credentialed HLS or refuses.
+		streamURL, err := s.resolveCatchupRouteURL(request)
 		if err != nil {
 			return textResponse(http.StatusNotFound, err.Error()), nil
 		}
-		return s.serveProviderStream(ctx, streamURL, request)
+		return s.serveLiveOrArchiveStream(ctx, streamURL, request)
 	default:
 		return textResponse(http.StatusNotFound, "route not found"), nil
 	}
@@ -454,53 +460,6 @@ func isRetiredXtreamPublicRoute(path string) bool {
 		}
 	}
 	return false
-}
-
-func (s *HTTPRoutesServer) resolveCatchupStreamURL(request *pluginv1.HandleHTTPRequest) (string, error) {
-	if s.settingsProvider == nil {
-		return "", fmt.Errorf("source settings are unavailable")
-	}
-	channelID := queryValue(request, "channel_id")
-	startUnix, err := strconv.ParseInt(queryValue(request, "start_unix"), 10, 64)
-	if err != nil || startUnix <= 0 {
-		return "", fmt.Errorf("invalid catchup start time")
-	}
-	endUnix, err := strconv.ParseInt(queryValue(request, "end_unix"), 10, 64)
-	if err != nil || endUnix <= startUnix {
-		return "", fmt.Errorf("invalid catchup end time")
-	}
-	var channel model.Channel
-	found := false
-	for _, candidate := range s.store.Current().Catalog.Channels {
-		if candidate.ID == channelID {
-			channel, found = candidate, true
-			break
-		}
-	}
-	if !found || !channel.Catchup || !strings.HasPrefix(channel.ID, "xtream:") {
-		return "", fmt.Errorf("catchup is unavailable for channel")
-	}
-	sourceID, streamID, err := parseScopedXtreamID(channel.ID, "xtream:")
-	if err != nil {
-		return "", fmt.Errorf("invalid xtream channel id")
-	}
-	duration := int((endUnix - startUnix + 59) / 60)
-	if duration <= 0 || duration > channel.CatchupMins {
-		return "", fmt.Errorf("catchup duration is unavailable")
-	}
-	settings := s.settingsProvider()
-	if settings.EffectiveSourceMode() != config.SourceModeXtream {
-		return "", fmt.Errorf("catchup is available only for Xtream Codes")
-	}
-	source, ok := settings.XtreamSourceByID(sourceID)
-	if !ok {
-		return "", fmt.Errorf("xtream source is unavailable")
-	}
-	target := s.xtreamClient(source.BaseURL, source.Username, source.Password).ResolveCatchupStreamURL(streamID, duration, time.Unix(startUnix, 0).UTC().Format("2006-01-02:15-04"))
-	if target == "" {
-		return "", fmt.Errorf("unable to resolve catchup stream")
-	}
-	return target, nil
 }
 
 func (s *HTTPRoutesServer) handleSeriesInfo(ctx context.Context, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
@@ -1851,7 +1810,57 @@ func (s *HTTPRoutesServer) xtreamSourceForItem(itemID string) (config.XtreamSour
 	return settings.XtreamSourceByID(sourceID)
 }
 
-func (s *HTTPRoutesServer) resolveVODStreamURL(_ context.Context, itemID string) (string, error) {
+// newOnDemandLeaseID names the pool lease for one movie or episode request.
+// onDemandLeaseID names the account-pool lease for one viewer playing one title. Reloads, seeks
+// and the player's pre-play probe re-hit the gateway; keying the lease on viewer and title makes
+// those refresh one lease instead of each holding a connection slot until the TTL. A request
+// without a Silo viewer gets a one-off lease.
+func onDemandLeaseID(request *pluginv1.HandleHTTPRequest, kind, item string) string {
+	owner := mediaweb.Owner(request)
+	if owner == "" {
+		return newOnDemandLeaseID()
+	}
+	sum := sha256.Sum256([]byte(owner + "\x00" + kind + "\x00" + item))
+	return "od-" + hex.EncodeToString(sum[:12])
+}
+
+func newOnDemandLeaseID() string {
+	token := make([]byte, 12)
+	if _, err := rand.Read(token); err != nil {
+		return "od-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return "od-" + hex.EncodeToString(token)
+}
+
+// onDemandResolveErrorResponse maps a resolver error: a full account pool is a
+// 409 like live playback, anything else is a 404.
+func onDemandResolveErrorResponse(err error) *pluginv1.HandleHTTPResponse {
+	if errors.Is(err, errAccountPoolFull) {
+		return textResponse(http.StatusConflict, err.Error())
+	}
+	return textResponse(http.StatusNotFound, err.Error())
+}
+
+// serveOnDemandStream answers a movie or episode URL that was built from a
+// leased account.
+//
+// Limit: a redirected stream goes straight from the provider to the browser, so
+// the plugin cannot see when it ends and cannot release the lease or send
+// heartbeats. The lease simply expires after accountLeaseTTL, which means a
+// movie or episode occupies one connection slot for that long after the
+// request even if playback stopped, and one that plays longer than the TTL is
+// no longer counted. Stage 2 (relaying movies and series through the plugin)
+// removes this limit. A request that is refused holds nothing, so its lease is
+// released straight away.
+func (s *HTTPRoutesServer) serveOnDemandStream(ctx context.Context, streamURL, leaseID string, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
+	response, err := s.serveProviderStream(ctx, streamURL, request)
+	if err != nil || response.GetStatusCode() == http.StatusUnprocessableEntity {
+		s.accountPool.Release(leaseID)
+	}
+	return response, err
+}
+
+func (s *HTTPRoutesServer) resolveVODStreamURL(_ context.Context, itemID, leaseID string) (string, error) {
 	snapshot := s.store.Current()
 	for _, item := range snapshot.Catalog.Content.VODItems {
 		if item.ID != itemID {
@@ -1872,9 +1881,14 @@ func (s *HTTPRoutesServer) resolveVODStreamURL(_ context.Context, itemID string)
 		if !ok {
 			return "", fmt.Errorf("xtream source is unavailable")
 		}
-		client := s.xtreamClient(source.BaseURL, source.Username, source.Password)
+		account, err := s.accountPool.Lease(leaseID, source)
+		if err != nil {
+			return "", err
+		}
+		client := s.xtreamClient(source.BaseURL, account.Username, account.Password)
 		streamURL := client.ResolveVODStreamURL(streamID, item.Container)
 		if strings.TrimSpace(streamURL) == "" {
+			s.accountPool.Release(leaseID)
 			return "", fmt.Errorf("unable to resolve vod stream url")
 		}
 		return streamURL, nil
@@ -1882,7 +1896,7 @@ func (s *HTTPRoutesServer) resolveVODStreamURL(_ context.Context, itemID string)
 	return "", fmt.Errorf("vod item not found")
 }
 
-func (s *HTTPRoutesServer) resolveEpisodeStreamURL(ctx context.Context, seriesIDValue, episodeIDValue string) (string, error) {
+func (s *HTTPRoutesServer) resolveEpisodeStreamURL(ctx context.Context, seriesIDValue, episodeIDValue, leaseID string) (string, error) {
 	if s.settingsProvider == nil {
 		return "", fmt.Errorf("source settings are unavailable")
 	}
@@ -1902,17 +1916,28 @@ func (s *HTTPRoutesServer) resolveEpisodeStreamURL(ctx context.Context, seriesID
 	if !ok {
 		return "", fmt.Errorf("xtream source is unavailable")
 	}
-	client := s.xtreamClient(source.BaseURL, source.Username, source.Password)
-	info, err := client.SeriesInfo(ctx, seriesID)
+	// The episode list is a metadata call and holds no stream connection, so
+	// it uses the catalog account; only the stream URL leases a playback account.
+	catalog, ok := source.EffectiveCatalogAccount()
+	if !ok {
+		return "", fmt.Errorf("xtream catalog account is unavailable")
+	}
+	info, err := s.xtreamClient(source.BaseURL, catalog.Username, catalog.Password).SeriesInfo(ctx, seriesID)
 	if err != nil {
 		return "", fmt.Errorf("series information is unavailable")
 	}
 	for _, episode := range info.Episodes {
-		if episode.ID == episodeID {
-			if target := client.ResolveEpisodeStreamURL(episode); target != "" {
-				return target, nil
-			}
+		if episode.ID != episodeID {
+			continue
 		}
+		account, err := s.accountPool.Lease(leaseID, source)
+		if err != nil {
+			return "", err
+		}
+		if target := s.xtreamClient(source.BaseURL, account.Username, account.Password).ResolveEpisodeStreamURL(episode); target != "" {
+			return target, nil
+		}
+		s.accountPool.Release(leaseID)
 	}
 	return "", fmt.Errorf("episode not found")
 }

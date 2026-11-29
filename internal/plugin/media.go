@@ -19,6 +19,9 @@ func (s *HTTPRoutesServer) mediaController() *mediaweb.Controller {
 			settings := s.adminSettingsPayload()
 			return mediaweb.RewindSettings(settings)
 		}, Resolve: func(ctx context.Context, channel, owner, inputID string) (mediaweb.Input, error) {
+			if isCatchupChannelInput(channel) {
+				return s.resolveCatchupInput(ctx, channel, owner, inputID)
+			}
 			poolID := inputID
 			reservation := mediaweb.Reservation(ctx)
 			if reservation != "" {
@@ -58,11 +61,7 @@ func (s *HTTPRoutesServer) mediaController() *mediaweb.Controller {
 				s.watchOwnerMu.Unlock()
 				return mediaweb.Input{}, err
 			}
-			client := sharedhttp.NewRestricted(s.relayConfiguredHosts()...)
-			client.Timeout = 0
-			if transport, ok := client.Transport.(*http.Transport); ok {
-				transport.ResponseHeaderTimeout = 10 * time.Second
-			}
+			client := s.newMediaHTTPClient()
 			var accountRequired atomic.Bool
 			accountRequired.Store(strings.HasPrefix(candidates[candidate], "xtream:"))
 			return mediaweb.Input{URL: source, Container: publicStreamFormat(source), Client: client, Release: func() {
@@ -100,6 +99,18 @@ func (s *HTTPRoutesServer) mediaController() *mediaweb.Controller {
 		}})
 	})
 	return s.media
+}
+
+// newMediaHTTPClient is the client a media session uses to fetch provider
+// streams. It refuses private addresses and never times out a body, since live
+// streams run continuously.
+func (s *HTTPRoutesServer) newMediaHTTPClient() *http.Client {
+	client := sharedhttp.NewRestricted(s.relayConfiguredHosts()...)
+	client.Timeout = 0
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport.ResponseHeaderTimeout = 10 * time.Second
+	}
+	return client
 }
 
 func (s *HTTPRoutesServer) reserveMappedWatch(channel, session string) error {

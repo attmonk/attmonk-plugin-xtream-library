@@ -446,31 +446,50 @@ func configuredStreamSecrets(settings config.Settings) []string {
 	return secrets
 }
 
-// streamRequiresHLSCode is the 422 error code for credentialed streams that
-// cannot be relayed while direct provider URLs are disabled.
+// streamRequiresHLSCode is the 422 error code for credentialed movie and
+// series streams that cannot be relayed while direct provider URLs are
+// disabled. streamRequiresRelayCode is the 422 code for live and catch-up
+// streams, which never redirect to the provider whatever the setting says.
 const (
 	streamRequiresHLSCode    = "stream_requires_hls"
 	streamRequiresHLSMessage = "This stream would send the provider account credentials to your browser, and Silo can only relay HLS streams. " +
 		"Ask a Silo admin to switch the source to the m3u8 live format or turn on \"Allow direct provider URLs\" in XC Admin."
+	streamRequiresRelayCode    = "stream_requires_relay"
+	streamRequiresRelayMessage = "This stream would send the provider account credentials to your browser. " +
+		"Play live channels and catch-up from the Silo player, which relays them privately."
 )
 
 // allowDirectProviderURLsKey is the admin setting that lets non-HLS
-// credentialed streams (TS live, VOD, series, catch-up) redirect the browser
-// to the provider. It defaults to true so existing installs keep playing.
+// credentialed movie and series streams redirect the browser to the provider.
+// It never applies to live channels or catch-up. It defaults to true so
+// existing installs keep playing.
 const allowDirectProviderURLsKey = "allowDirectProviderURLs"
 
 func (s *HTTPRoutesServer) directProviderURLsAllowed() bool {
 	return s.adminFlag(allowDirectProviderURLsKey, true)
 }
 
-// serveProviderStream answers a resolved playback URL. Credential-free URLs
-// are redirected so the browser streams straight from the provider. URLs that
-// embed provider credentials are relayed when they are HLS, so the browser
-// only ever sees relay tokens. Continuous MPEG-TS and VOD files cannot pass
-// through the buffered plugin route SDK: they redirect while the admin
+// serveProviderStream answers a resolved movie or series URL. Credential-free
+// URLs are redirected so the browser streams straight from the provider. URLs
+// that embed provider credentials are relayed when they are HLS, so the
+// browser only ever sees relay tokens. Continuous MPEG-TS and VOD files cannot
+// pass through the buffered plugin route SDK: they redirect while the admin
 // "Allow direct provider URLs" setting is on (the default) and are refused
 // with 422 stream_requires_hls when it is off.
 func (s *HTTPRoutesServer) serveProviderStream(ctx context.Context, streamURL string, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
+	return s.serveCredentialedStream(ctx, streamURL, request, s.directProviderURLsAllowed(), streamRequiresHLSCode, streamRequiresHLSMessage)
+}
+
+// serveLiveOrArchiveStream answers a resolved live or catch-up URL. It is
+// serveProviderStream without the escape hatch: a credentialed URL that is not
+// HLS is refused with 422 stream_requires_relay, because the web player gets
+// those through the media session (/api/media/start) and no other client may
+// be handed provider credentials.
+func (s *HTTPRoutesServer) serveLiveOrArchiveStream(ctx context.Context, streamURL string, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
+	return s.serveCredentialedStream(ctx, streamURL, request, false, streamRequiresRelayCode, streamRequiresRelayMessage)
+}
+
+func (s *HTTPRoutesServer) serveCredentialedStream(ctx context.Context, streamURL string, request *pluginv1.HandleHTTPRequest, allowDirect bool, refusalCode, refusalMessage string) (*pluginv1.HandleHTTPResponse, error) {
 	settings := config.Settings{}
 	if s.settingsProvider != nil {
 		settings = s.settingsProvider()
@@ -479,14 +498,10 @@ func (s *HTTPRoutesServer) serveProviderStream(ctx context.Context, streamURL st
 		return redirectResponse(streamURL), nil
 	}
 	if publicStreamFormat(streamURL) == "hls" {
-		return s.relay.start(ctx, streamURL, relayConfiguredHosts(settings), request)
+		return s.relay.start(ctx, streamURL, s.relayConfiguredHosts(), request)
 	}
-	if !s.directProviderURLsAllowed() {
-		return s.respondJSON(http.StatusUnprocessableEntity, map[string]any{
-			"ok":    false,
-			"code":  streamRequiresHLSCode,
-			"error": streamRequiresHLSMessage,
-		})
+	if !allowDirect {
+		return s.respondJSON(http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": refusalCode, "error": refusalMessage})
 	}
 	return redirectResponse(streamURL), nil
 }

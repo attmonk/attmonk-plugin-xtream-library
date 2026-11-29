@@ -20,6 +20,11 @@ function attachSharedVideoSource(video, url, options) {
   }).catch(function(error){if(!attachment.cancelled&&options&&options.onFatal)options.onFatal(error);});
   return attachment;
 }
+// Catch-up, movies and episodes play as "ondemand:" channels, which the manual live-only
+// playback modes can't restart.
+function onDemandPlaying() {
+  return !!(state.currentChannel && String(state.currentChannel.id || "").indexOf("ondemand:") === 0);
+}
 function sharedPlaybackMode(mode) {
   if(!state.currentChannel)return;
   stopTimeShiftSession();
@@ -347,7 +352,7 @@ function renderPlayerMoreMenu() {
   menu.innerHTML = "<div class=\"player-more-kicker\">Playback</div>"
     + "<button data-player-action=\"aspect\">" + menuIcon("aspect") + "<span>Aspect ratio<small>" + (state.aspectMode === "fit" ? "Fit to screen" : "Fill screen") + "</small></span></button>"
     + "<button data-player-action=\"fullscreen\">" + menuIcon(document.fullscreenElement ? "fullscreen-exit" : "fullscreen") + "<span>Fullscreen<small>" + (document.fullscreenElement ? "Exit player fullscreen" : "Fill the display") + "</small></span></button>"
-    + "<button data-player-action=\"compatible-playback\">"+menuIcon("play")+"<span>Compatible playback</span></button><button data-player-action=\"live-rewind\">"+menuIcon("rewind")+"<span>Live Rewind</span></button>"
+    + (onDemandPlaying() ? "" : "<button data-player-action=\"compatible-playback\">"+menuIcon("play")+"<span>Compatible playback</span></button><button data-player-action=\"live-rewind\">"+menuIcon("rewind")+"<span>Live Rewind</span></button>")
     + "<button data-player-action=\"pip\">" + menuIcon("pip") + "<span>Picture in Picture</span></button>"
     + "<button data-player-action=\"guide\">" + menuIcon("guide") + "<span>Channel guide</span></button>"
     + sportsControl
@@ -502,6 +507,10 @@ function handlePlaybackFatalError(error) {
     showPlayerError("Playback authorization expired. Try again to reopen the channel.");
     return;
   }
+  if (status === 409 && onDemandPlaying()) {
+    showPlayerError("This can't play right now. Its catch-up window may have ended, or every provider connection is in use.");
+    return;
+  }
   if (status === 409) {
     showPlayerError("All provider connections are in use. Stop another stream, then try again.");
     return;
@@ -521,11 +530,11 @@ function showPlayerToast(message, durationMs) {
   state.toastTimer = setTimeout(function() { toast.classList.remove("show"); }, durationMs || 2400);
 }
 // With "Allow direct provider URLs" off, the gateway answers credentialed
-// non-HLS streams (TS live, VOD, series, catch-up) with 422
-// {"code":"stream_requires_hls"}. Media elements cannot read that body, so
-// probe the gateway first; redirect: "manual" never follows to the provider.
+// non-HLS movie and series streams with 422 {"code":"stream_requires_hls"}.
+// Media elements cannot read that body, so probe the gateway first;
+// redirect: "manual" never follows to the provider.
 async function streamBlockedMessage(url, format) {
-  // Live channels use the authenticated continuous relay, including TS.
+  // Anything played from a channel_id (live and catch-up) goes through the media session, never this gateway.
   if (/\/(dispatcharr|xtream)\/stream\?/.test(url) && new URL(url, window.location.href).searchParams.has("channel_id")) return "";
   if (format === "hls" || adminSettings().allowDirectProviderURLs !== false) return "";
   try {
@@ -536,7 +545,7 @@ async function streamBlockedMessage(url, format) {
     }
     const payload = await response.json().catch(function() { return {}; });
     if (!payload || payload.code !== "stream_requires_hls") return "";
-    return String(payload.error || "This stream can only play when the provider serves HLS.");
+    return String(payload.error || "This movie or series can only play when the provider serves HLS.");
   } catch (_) {
     return "";
   }

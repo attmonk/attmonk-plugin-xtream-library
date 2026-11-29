@@ -338,3 +338,37 @@ test('Escape closes the topmost player overlay first and returns focus to its op
   assert.equal(ctx.closeTopPlayerOverlay(), false, 'nothing open: the caller leaves the player');
   assert.match(app, /if \(!closeTopPlayerOverlay\(\)\) returnFromPlayer\(\);/);
 });
+
+test('catch-up plays through the live media session and never loads the provider route', () => {
+  assert.doesNotMatch(app, /\/dispatcharr\/catchup\/stream/, 'the browser must not call the catch-up route');
+  const ctx = vm.createContext({});
+  vm.runInContext(topLevelFunction(app, 'catchupGatewayURL'), ctx);
+  const url = ctx.catchupGatewayURL('xtream:east_1:1001', '1767225600', '1767229200');
+  const parsed = new URL(url, 'https://silo.example');
+  assert.equal(parsed.pathname, '/dispatcharr/stream');
+  assert.equal(parsed.searchParams.get('channel_id'), 'catchup:xtream:east_1:1001:1767225600:60');
+  assert.match(url, /^\/dispatcharr\/stream\?channel_id=catchup%3Axtream%3Aeast_1%3A1001%3A1767225600%3A60$/);
+  // The duration rounds up to whole minutes, like the server's old route did.
+  assert.equal(new URL(ctx.catchupGatewayURL('xtream:1', '1767225600', '1767225661'), 'https://silo.example').searchParams.get('channel_id'), 'catchup:xtream:1:1767225600:2');
+  for (const [channel, start, end] of [['xtream:1', 'soon', '5'], ['xtream:1', '100', '100'], ['xtream:1', '100', '50'], ['xtream:1', '', ''], ['', '100', '400'], ['xtream:1', '1e9', '2e9']]) {
+    assert.equal(ctx.catchupGatewayURL(channel, start, end), '', JSON.stringify([channel, start, end]));
+  }
+  // The click handler goes through the shared player, so the stream-blocked probe skips it.
+  assert.match(slice('const catchupTarget = event.target.closest("[data-catchup-channel]")', 'const programDetailTarget'), /catchupGatewayURL\(/);
+});
+
+test('provider-URL copy covers movies and series only', () => {
+  for (const [name, text] of [
+    ['setting description', slice('<strong>Allow direct provider URLs</strong>', '</small>')],
+    ['D-L5 banner', topLevelFunction(app, 'renderDirectURLBanner')],
+    ['stream-blocked message', topLevelFunction(app, 'streamBlockedMessage')]
+  ]) {
+    const copy = text.replace(/\/\/.*$/gm, '');
+    assert.doesNotMatch(copy, /live channel|TS live|catch-?up|live TV/i, name + ' must not mention live channels or catch-up');
+    assert.match(copy, /movies|series/i, name + ' should say what the setting covers');
+  }
+});
+
+test('starting a replay or title from inside the player releases the live watch lease first', () => {
+  assert.match(topLevelFunction(app, 'playOnDemand'), /stopCurrentWatch\("on_demand"\)/);
+});
