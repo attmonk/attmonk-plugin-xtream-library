@@ -37,3 +37,5 @@ go run . manifest >/dev/null
 
 node --check internal/plugin/ui/admin.js
 node --test scripts/sports-guide-admin.test.mjs
+node --test scripts/account-info.test.mjs
+node --test scripts/multiview-budget.test.mjs

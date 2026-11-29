@@ -25,6 +25,9 @@ type accountPool struct {
 	now      func() time.Time
 	leases   map[string]accountLease
 	cooldown map[string]time.Time
+	// providerMax reports the max_connections the provider last gave for an
+	// account (0 when unknown). It only applies where the admin set no limit.
+	providerMax func(config.XtreamSource, config.XtreamAccount) int
 }
 
 func newAccountPool(now func() time.Time) *accountPool {
@@ -63,7 +66,11 @@ func (p *accountPool) Lease(sessionID string, source config.XtreamSource) (confi
 		if now.Before(p.cooldown[source.ID+"/"+account.ID]) {
 			continue
 		}
-		if account.ConnectionLimit > 0 && usage[account.ID] >= account.ConnectionLimit {
+		provider := 0
+		if p.providerMax != nil {
+			provider = p.providerMax(source, account)
+		}
+		if limit, _ := account.EffectiveConnectionLimit(provider); limit > 0 && usage[account.ID] >= limit {
 			continue
 		}
 		if selected < 0 || usage[account.ID] < usage[accounts[selected].ID] {

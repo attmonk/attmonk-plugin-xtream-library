@@ -284,6 +284,7 @@ func (s *Service) syncXtream(ctx context.Context, settings config.Settings, sour
 	sources := settings.EffectiveXtreamSources()
 	merged := model.CatalogState{Source: model.LiveTVSource(sourceMode)}
 	successfulSources := 0
+	var refreshed []config.XtreamSource
 	failures := make([]string, 0)
 	for _, source := range sources {
 		catalog, err := s.loadXtreamSource(ctx, settings, source, nowUnix, options)
@@ -295,6 +296,7 @@ func (s *Service) syncXtream(ctx context.Context, settings config.Settings, sour
 			continue
 		}
 		successfulSources++
+		refreshed = append(refreshed, source)
 		merged.Channels = append(merged.Channels, catalog.Channels...)
 		merged.Programs = append(merged.Programs, catalog.Programs...)
 		merged.Content.LiveCategories = append(merged.Content.LiveCategories, catalog.Content.LiveCategories...)
@@ -308,6 +310,7 @@ func (s *Service) syncXtream(ctx context.Context, settings config.Settings, sour
 		s.store.RecordFailure(nowUnix, message)
 		return fmt.Errorf("all Xtream sources failed: %s", message)
 	}
+	s.retainAccountInfo(sources)
 	sortChannelsByLineupNumber(merged.Channels)
 	merged.Health = s.syncHealthForOperation(settings, nowUnix, len(merged.Programs), options)
 	state := cache.SnapshotFromCatalog(merged)
@@ -315,6 +318,11 @@ func (s *Service) syncXtream(ctx context.Context, settings config.Settings, sour
 	state.ConfigKey = config.CatalogCacheKey(settings)
 	if err := s.replaceSnapshotAfterSync(state, options.exactGuide); err != nil {
 		return err
+	}
+	// Account info is best-effort and can be slow per account, so it runs after the new catalog
+	// is live rather than holding it back.
+	for _, source := range refreshed {
+		s.refreshAccountInfo(ctx, source, nowUnix)
 	}
 	if len(failures) > 0 {
 		s.store.RecordFailure(nowUnix, strings.Join(failures, "; "))

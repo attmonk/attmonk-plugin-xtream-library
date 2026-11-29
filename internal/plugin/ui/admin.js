@@ -311,6 +311,88 @@ function setAdminTab(tab) {
   state.adminTab = tab === "settings" ? "settings" : "sources";
   renderAdminPage();
 }
+// Provider account details (expiry, connection counts) come from the server as
+// numbers and a status; everything shown here is escaped and never includes the
+// account's username or password.
+function accountExpiryInfo(account) {
+  const expires = Number(account && account.expiresUnix);
+  const status = account && account.expiryStatus;
+  if (!(expires > 0) || (status !== "ok" && status !== "expiring" && status !== "expired")) return null;
+  const date = new Date(expires * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  if (status === "expired") return { status: status, label: "Expired " + date };
+  let label = "Expires " + date;
+  if (status === "expiring") {
+    const seconds = expires - Math.floor(Date.now() / 1000);
+    const days = Math.ceil(seconds / 86400);
+    label += seconds < 86400 ? " (within a day)" : " (in " + days + " day" + (days === 1 ? "" : "s") + ")";
+  }
+  return { status: status, label: label };
+}
+// The admin's own limit always wins; the provider's max_connections only fills
+// in while it is unset (0). Nothing here writes either value back.
+function accountEffectiveLimit(account) {
+  const admin = Number(account && account.connectionLimit);
+  const provider = Number(account && account.providerMaxConnections);
+  if (admin > 0) return { limit: Math.floor(admin), source: "admin" };
+  if (provider > 0) return { limit: Math.floor(provider), source: "provider" };
+  return { limit: 0, source: "none" };
+}
+function accountLimitText(account) {
+  const applied = accountEffectiveLimit(account);
+  const provider = Number(account && account.providerMaxConnections) || 0;
+  if (applied.source === "admin") return "Limit applied: " + applied.limit + " · set by you" + (provider > 0 && provider !== applied.limit ? " (provider allows " + provider + ")" : "");
+  if (applied.source === "provider") return "Limit applied: " + applied.limit + " · from provider";
+  return "Limit applied: no limit (unlimited until the provider reports one)";
+}
+function accountLimitHint(account) {
+  const provider = Number(account && account.providerMaxConnections) || 0;
+  return provider > 0 ? "0 = provider's " + provider : "0 = unlimited";
+}
+function accountConnectionsText(account) {
+  const max = Number(account && account.providerMaxConnections) || 0;
+  const used = Number(account && account.providerActiveConnections) || 0;
+  if (!max && !used && !(account && account.infoCheckedUnix)) return "";
+  return max ? used + " of " + max + " connections in use" : used + " connections in use";
+}
+function accountInfoHTML(account, index) {
+  const lines = [];
+  const expiry = accountExpiryInfo(account);
+  if (expiry) lines.push("<span class=\"account-expiry is-" + escapeHTML(expiry.status) + "\">" + escapeHTML(expiry.label) + "</span>");
+  const connections = accountConnectionsText(account);
+  if (connections) lines.push("<span>" + escapeHTML(connections) + "</span>");
+  lines.push("<span" + (index === undefined ? "" : " data-account-limit-note=\"" + escapeHTML(String(index)) + "\"") + ">" + escapeHTML(accountLimitText(account)) + "</span>");
+  return "<div class=\"source-account-info\">" + lines.join("") + "</div>";
+}
+function accountInfoSentence(result) {
+  const parts = [];
+  const expiry = accountExpiryInfo(result);
+  if (expiry) parts.push(expiry.label);
+  const connections = accountConnectionsText(result);
+  if (connections) parts.push(connections);
+  return parts.length ? " " + parts.join(" · ") + "." : "";
+}
+function applyTestedAccountInfo(account, result) {
+  if (!account || !result) return;
+  ["expiresUnix", "expiryStatus", "providerMaxConnections", "providerActiveConnections", "infoCheckedUnix"].forEach(function(key) {
+    if (result[key] === undefined) delete account[key]; else account[key] = result[key];
+  });
+}
+// Expired and soon-to-expire accounts of one source, as a single line.
+function sourceAccountAlertHTML(source) {
+  let expired = 0;
+  let expiring = 0;
+  items(source.accounts).forEach(function(account) {
+    if (account.enabled === false) return;
+    const expiry = accountExpiryInfo(account);
+    if (expiry && expiry.status === "expired") expired++;
+    else if (expiry && expiry.status === "expiring") expiring++;
+  });
+  if (!expired && !expiring) return "";
+  const parts = [];
+  if (expired) parts.push(expired + (expired === 1 ? " account expired" : " accounts expired"));
+  if (expiring) parts.push(expiring + (expiring === 1 ? " account expires within 7 days" : " accounts expire within 7 days"));
+  return "<small class=\"source-account-alert " + (expired ? "is-expired" : "is-expiring") + "\">" + escapeHTML(parts.join(" · ")) + "</small>";
+}
 function renderAdminSourcesTab() {
   const sources = items(state.adminSources);
   const rows = sources.map(function(source) {
@@ -318,9 +400,9 @@ function renderAdminSourcesTab() {
     const epg = source.alternateEpgEnabled ? "Alternate EPG · " + (source.alternateEpgPolicy === "prefer_alternate" ? "Preferred" : "Fill missing") : "Provider EPG";
     const accounts = items(source.accounts);
     const active = accounts.reduce(function(total, account) { return total + (Number(account.activeConnections) || 0); }, 0);
-    const capacity = accounts.reduce(function(total, account) { return total + (Number(account.connectionLimit) || 0); }, 0);
+    const capacity = accounts.reduce(function(total, account) { return total + (account.enabled === false || account.compatible === false ? 0 : accountEffectiveLimit(account).limit); }, 0);
     const accountSummary = accounts.length ? accounts.length + " account" + (accounts.length === 1 ? "" : "s") : "1 account";
-    return "<div class=\"source-table-row\"><div class=\"source-primary\"><strong>" + escapeHTML(source.name || source.id) + "</strong><small>" + escapeHTML(source.baseUrl || "Server not configured") + "</small><small class=\"source-epg-summary\">" + escapeHTML(epg) + "</small></div><div class=\"source-user\"><span>" + escapeHTML(accountSummary) + "</span><small>" + escapeHTML(String(active) + " active" + (capacity ? " · " + capacity + " pooled" : "")) + "</small></div><div class=\"source-count\"><strong>" + escapeHTML(String(source.channelCount || 0)) + "</strong><small>Channels</small></div><div class=\"source-format\"><span>" + escapeHTML(String(source.liveFormat || "m3u8").toUpperCase()) + "</span><small>Live format</small></div><div class=\"source-state\"><span class=\"source-status" + (source.enabled ? " enabled" : "") + "\">" + status + "</span></div><div class=\"source-actions\"><button type=\"button\" data-source-action=\"refresh-source\" data-source-id=\"" + escapeHTML(source.id) + "\" aria-label=\"Refresh " + escapeHTML(source.name || source.id) + "\">" + icon("loader") + "<span>Refresh</span></button><button type=\"button\" data-source-action=\"test\" data-source-id=\"" + escapeHTML(source.id) + "\">Test</button><button type=\"button\" data-source-action=\"edit\" data-source-id=\"" + escapeHTML(source.id) + "\">Edit</button><button type=\"button\" data-source-action=\"toggle\" data-source-id=\"" + escapeHTML(source.id) + "\">" + (source.enabled ? "Disable" : "Enable") + "</button>" + sourceDeleteControlHTML(source) + "</div></div>";
+    return "<div class=\"source-table-row\"><div class=\"source-primary\"><strong>" + escapeHTML(source.name || source.id) + "</strong><small>" + escapeHTML(source.baseUrl || "Server not configured") + "</small><small class=\"source-epg-summary\">" + escapeHTML(epg) + "</small>" + sourceAccountAlertHTML(source) + "</div><div class=\"source-user\"><span>" + escapeHTML(accountSummary) + "</span><small>" + escapeHTML(String(active) + " active" + (capacity ? " · " + capacity + " pooled" : "")) + "</small></div><div class=\"source-count\"><strong>" + escapeHTML(String(source.channelCount || 0)) + "</strong><small>Channels</small></div><div class=\"source-format\"><span>" + escapeHTML(String(source.liveFormat || "m3u8").toUpperCase()) + "</span><small>Live format</small></div><div class=\"source-state\"><span class=\"source-status" + (source.enabled ? " enabled" : "") + "\">" + status + "</span></div><div class=\"source-actions\"><button type=\"button\" data-source-action=\"refresh-source\" data-source-id=\"" + escapeHTML(source.id) + "\" aria-label=\"Refresh " + escapeHTML(source.name || source.id) + "\">" + icon("loader") + "<span>Refresh</span></button><button type=\"button\" data-source-action=\"test\" data-source-id=\"" + escapeHTML(source.id) + "\">Test</button><button type=\"button\" data-source-action=\"edit\" data-source-id=\"" + escapeHTML(source.id) + "\">Edit</button><button type=\"button\" data-source-action=\"toggle\" data-source-id=\"" + escapeHTML(source.id) + "\">" + (source.enabled ? "Disable" : "Enable") + "</button>" + sourceDeleteControlHTML(source) + "</div></div>";
   }).join("");
   const message = state.adminSourceEditor ? "" : adminSourceMessageHTML();
   const header = rows ? "<div class=\"source-table-head\"><span>" + (userSourcesActive() ? "Provider" : "Source") + "</span><span>Pool</span><span>Channels</span><span>Format</span><span>Status</span><span>Actions</span></div>" : "";
@@ -385,7 +467,7 @@ function renderSourceAccountsStep(source) {
   const rows = accounts.map(function(account, index) {
     const catalog = account.id === catalogID || account.catalog;
     const status = catalog || account.compatible ? "Ready" : "Test required";
-    return "<div class=\"source-account-row\" data-account-row=\"" + index + "\"><div class=\"source-account-head\"><div><strong>" + escapeHTML(account.name || account.username || (catalog ? "Catalog account" : "Playback account")) + "</strong><small>" + (catalog ? "Catalog + playback" : status) + (account.activeConnections ? " · " + account.activeConnections + " active" : "") + "</small></div>" + (catalog ? "<span class=\"source-account-badge\">Primary</span>" : "<button type=\"button\" class=\"danger\" data-account-action=\"remove\" data-account-index=\"" + index + "\" aria-label=\"Remove account " + escapeHTML(account.name || account.username || String(index + 1)) + "\">" + icon("x") + "</button>") + "</div><div class=\"source-account-fields\"><label><span>Name</span><input data-account-field=\"name\" data-account-index=\"" + index + "\" value=\"" + escapeHTML(account.name || "") + "\" placeholder=\"Backup account\"></label><label><span>Username</span><input data-account-field=\"username\" data-account-index=\"" + index + "\" value=\"" + escapeHTML(account.username || "") + "\"" + (catalog ? " readonly" : "") + "></label><label><span>Password" + (account.passwordConfigured ? " · leave blank to keep" : "") + "</span><input type=\"password\" data-account-field=\"password\" data-account-index=\"" + index + "\" value=\"\" autocomplete=\"new-password\"" + (catalog ? " readonly" : "") + "></label><label><span>Stream limit <small>· 0 = unlimited</small></span><input type=\"number\" min=\"0\" data-account-field=\"connectionLimit\" data-account-index=\"" + index + "\" value=\"" + escapeHTML(String(account.connectionLimit || 0)) + "\"></label></div><div class=\"source-account-controls\"><label><input type=\"checkbox\" data-account-field=\"enabled\" data-account-index=\"" + index + "\"" + (account.enabled !== false ? " checked" : "") + (catalog ? " disabled" : "") + "> Enabled for playback</label>" + (!catalog ? "<button type=\"button\" data-account-action=\"test\" data-account-index=\"" + index + "\"" + sourceBusyAttr("test_account") + ">" + sourceBusyLabel("test_account", "Test account", "Testing…") + "</button>" : "") + "</div></div>";
+    return "<div class=\"source-account-row\" data-account-row=\"" + index + "\"><div class=\"source-account-head\"><div><strong>" + escapeHTML(account.name || account.username || (catalog ? "Catalog account" : "Playback account")) + "</strong><small>" + (catalog ? "Catalog + playback" : status) + (account.activeConnections ? " · " + account.activeConnections + " active" : "") + "</small></div>" + (catalog ? "<span class=\"source-account-badge\">Primary</span>" : "<button type=\"button\" class=\"danger\" data-account-action=\"remove\" data-account-index=\"" + index + "\" aria-label=\"Remove account " + escapeHTML(account.name || account.username || String(index + 1)) + "\">" + icon("x") + "</button>") + "</div>" + accountInfoHTML(account, index) + "<div class=\"source-account-fields\"><label><span>Name</span><input data-account-field=\"name\" data-account-index=\"" + index + "\" value=\"" + escapeHTML(account.name || "") + "\" placeholder=\"Backup account\"></label><label><span>Username</span><input data-account-field=\"username\" data-account-index=\"" + index + "\" value=\"" + escapeHTML(account.username || "") + "\"" + (catalog ? " readonly" : "") + "></label><label><span>Password" + (account.passwordConfigured ? " · leave blank to keep" : "") + "</span><input type=\"password\" data-account-field=\"password\" data-account-index=\"" + index + "\" value=\"\" autocomplete=\"new-password\"" + (catalog ? " readonly" : "") + "></label><label><span>Stream limit <small>· " + escapeHTML(accountLimitHint(account)) + "</small></span><input type=\"number\" min=\"0\" data-account-field=\"connectionLimit\" data-account-index=\"" + index + "\" value=\"" + escapeHTML(String(account.connectionLimit || 0)) + "\"></label></div><div class=\"source-account-controls\"><label><input type=\"checkbox\" data-account-field=\"enabled\" data-account-index=\"" + index + "\"" + (account.enabled !== false ? " checked" : "") + (catalog ? " disabled" : "") + "> Enabled for playback</label>" + (!catalog ? "<button type=\"button\" data-account-action=\"test\" data-account-index=\"" + index + "\"" + sourceBusyAttr("test_account") + ">" + sourceBusyLabel("test_account", "Test account", "Testing…") + "</button>" : "") + "</div></div>";
   }).join("");
   return "<div class=\"source-step-copy\"><h3>Sub-accounts</h3><p>Pool credentials for this provider. The primary account builds the catalog; compatible enabled accounts share playback.</p></div><div class=\"source-account-list\">" + (rows || "<div class=\"source-account-empty\">The connection account becomes the primary catalog account when you save.</div>") + "</div><div class=\"source-step-action source-account-add-action\"><button type=\"button\" data-account-action=\"add\">" + icon("plus") + "<span>Add playback account</span></button></div>";
 }
@@ -457,11 +539,16 @@ async function submitAdminSource(payload, successMessage) {
       state.adminSourceEPGResult = result.coverage;
       state.adminSourceEPGError = "";
       setAdminSourceMessage("Alternate EPG matched " + result.coverage.matchedChannels + " channels, left " + result.coverage.unmatchedChannels + " unmatched, and supplied " + result.coverage.programCount + " programs.", "success");
-    } else setAdminSourceMessage(successMessage, "success");
+    } else setAdminSourceMessage(successMessage + (payload.action === "test" || payload.action === "test_account" ? accountInfoSentence(result) : ""), "success");
+    if (payload.action === "test" && result && state.adminSourceEditor) {
+      const editorAccounts = items(state.adminSourceEditor.accounts);
+      applyTestedAccountInfo(editorAccounts.find(function(candidate) { return candidate.catalog || candidate.id === state.adminSourceEditor.catalogAccountId; }), result);
+    }
     if (payload.action === "test_account" && result && result.compatible) {
       const account = items(state.adminSourceEditor && state.adminSourceEditor.accounts).find(function(candidate) { return candidate.id === result.accountId; });
       if (account) account.compatible = true;
-      setAdminSourceMessage("Playback account verified.", "success");
+      applyTestedAccountInfo(account, result);
+      setAdminSourceMessage("Playback account verified." + accountInfoSentence(result), "success");
     }
     if (!testing) {
       if (state.adminSourceEditor) state.sourceManagerFocusNext = state.adminSourceEditorOpener || "";

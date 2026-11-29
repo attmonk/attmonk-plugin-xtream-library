@@ -2925,6 +2925,11 @@ document.addEventListener("input", function(event) {
     account[field] = event.target.type === "checkbox" ? !!event.target.checked : (event.target.type === "number" ? Math.max(0, Number(event.target.value) || 0) : event.target.value);
     if (field === "username" && !account.id) account.id = String(account.username || "account").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
     if (field === "username" || field === "password") account.compatible = false;
+    if (field === "connectionLimit") {
+      // Keep the "limit applied" line in step with what is being typed.
+      const note = document.querySelector("[data-account-limit-note=\"" + index + "\"]");
+      if (note) note.textContent = accountLimitText(account);
+    }
     return;
   }
   const sourceFieldMap = { "source-name": "name", "source-url": "baseUrl", "source-username": "username", "source-password": "password", "source-enabled": "enabled", "source-alternate-epg-enabled": "alternateEpgEnabled", "source-alternate-epg-url": "alternateEpgUrl", "source-alternate-epg-policy": "alternateEpgPolicy", "source-hls-buffer-seconds": "hlsBufferSeconds" };

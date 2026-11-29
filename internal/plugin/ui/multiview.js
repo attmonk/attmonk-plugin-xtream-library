@@ -110,7 +110,7 @@ function renderMultiviewPage() {
   if (state.multiviewActiveTileID && !tiles.some(function(tile) { return tile.id === state.multiviewActiveTileID; })) state.multiviewActiveTileID = tiles[0] ? tiles[0].id : "";
   const countClass = "count-" + Math.max(tiles.length, 1);
   const connectionLimit = multiviewConnectionLimit();
-  const guidance = (tiles.length ? "Select a tile to hear its audio." : "Choose up to " + multiviewLimitWords(connectionLimit) + ".") + " Each tile uses one provider connection." + (connectionLimit < 4 ? " Limited on this network connection." : "");
+  const guidance = (tiles.length ? "Select a tile to hear its audio." : "Choose up to " + multiviewLimitWords(connectionLimit) + ".") + " Each tile uses one provider connection." + (multiviewLimitReason(connectionLimit) ? " " + multiviewLimitReason(connectionLimit) : (connectionLimit < 4 ? " Limited on this network connection." : ""));
   byId("view").innerHTML = "<section class=\"multiview-page\"><div id=\"multiview-audio-status\" class=\"sr-only\" role=\"status\"></div><div class=\"multiview-toolbar\"><div><h2>Multiview</h2><p>" + escapeHTML(guidance) + "</p></div><div class=\"multiview-actions\"><span class=\"multiview-count\" aria-label=\"" + escapeHTML(tiles.length + " of " + connectionLimit + " tiles") + "\">" + escapeHTML(String(tiles.length)) + "/" + escapeHTML(String(connectionLimit)) + "</span>" + (tiles.length ? "<button class=\"chip\" type=\"button\" data-multiview-action=\"clear\">Clear</button>" : "") + "</div></div>"
     + (typeof sportsMultiviewControls === "function" ? sportsMultiviewControls() : "")
     + (tiles.length ? "<div data-layout=\"" + (prefs().sportsMultiviewLayout === 2 ? "2" : "4") + "\" class=\"multiview-grid " + countClass + "\">" + tiles.map(renderMultiviewTile).join("") + "</div>" : renderMultiviewEmpty())
@@ -130,8 +130,21 @@ function renderMultiviewTile(tile) {
 function renderMultiviewEmpty() {
   return "<div class=\"multiview-empty\"><div class=\"empty\">Add up to " + escapeHTML(multiviewLimitWords(multiviewConnectionLimit())) + ". The active tile is the only one with audio, and each tile uses one provider connection.</div>" + renderMultiviewPicker() + "</div>";
 }
-// Same network-based cap as Dispatcharr: fewer tiles on save-data or slow links.
+// Tile budget: the network-based cap, held down by the providers' combined
+// connection allowance when the server knows it (state.app.connectionBudget, the
+// sum of every enabled account's effective limit). Without a known allowance the
+// network cap alone applies, as before.
 function multiviewConnectionLimit() {
+  const limit = multiviewNetworkLimit();
+  const budget = multiviewProviderBudget();
+  return budget > 0 ? Math.min(limit, budget) : limit;
+}
+function multiviewProviderBudget() {
+  const budget = Math.floor(Number(state.app && state.app.connectionBudget));
+  return Number.isFinite(budget) && budget > 0 ? budget : 0;
+}
+// Same network-based cap as Dispatcharr: fewer tiles on save-data or slow links.
+function multiviewNetworkLimit() {
   let limit = prefs().sportsMultiviewLayout === 2 ? 2 : 4;
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
   if (!connection) return limit;
@@ -139,8 +152,13 @@ function multiviewConnectionLimit() {
   if (String(connection.effectiveType || "") === "3g") limit = Math.min(limit, 2);
   return limit;
 }
+// Why the tile count is below what the layout and network would allow, or "".
+function multiviewLimitReason(limit) {
+  if (limit >= multiviewNetworkLimit()) return "";
+  return "Your provider allows " + limit + " stream" + (limit === 1 ? "" : "s") + " at once.";
+}
 function multiviewLimitWords(limit) {
-  return limit === 1 ? "one live channel" : (limit === 2 ? "two live channels" : "four live channels");
+  return limit === 1 ? "one live channel" : (limit === 2 ? "two live channels" : (limit === 3 ? "three live channels" : "four live channels"));
 }
 function multiviewChannelMatchesQuery(channel, query) {
   if (!query) return true;
@@ -218,7 +236,7 @@ function addChannelToMultiview(channel) {
   }
   const connectionLimit = multiviewConnectionLimit();
   if (state.multiviewTiles.length >= connectionLimit) {
-    showAppToast(connectionLimit < 4 ? "This connection is limited to " + connectionLimit + " multiview channel" + (connectionLimit === 1 ? "." : "s.") : "Multiview supports up to four channels.");
+    showAppToast(multiviewLimitReason(connectionLimit) || (connectionLimit < 4 ? "This connection is limited to " + connectionLimit + " multiview channel" + (connectionLimit === 1 ? "." : "s.") : "Multiview supports up to four channels."));
     state.view = "multiview";
     render();
     return;

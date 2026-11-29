@@ -131,7 +131,10 @@ func (r *TenantRouter) newTenant(userID string) *tenant {
 	// Everything a tenant fetches comes from a URL a user typed, so it must
 	// resolve to a public address (no LAN, loopback, or metadata endpoints).
 	catalogClient := upstreamhttp.NewUntrusted(5 * time.Minute)
-	service := app.NewService(app.Dependencies{Store: store, SnapshotStorage: snapshots, HTTPClient: catalogClient})
+	// Account info is this user's alone: its own store, sealed at rest because
+	// source IDs embed the provider host and username.
+	accountInfo := cache.NewSealedAccountInfoStore(filepath.Join(dir, "account-info.sealed"), r.box)
+	service := app.NewService(app.Dependencies{Store: store, SnapshotStorage: snapshots, HTTPClient: catalogClient, AccountInfo: accountInfo})
 	if store.Current().Guide == nil && store.Current().ProgramCount() > 0 {
 		go func() {
 			legacyGuideImports <- struct{}{}
@@ -151,6 +154,7 @@ func (r *TenantRouter) newTenant(userID string) *tenant {
 		return testAlternateEPGSourceWith(ctx, epgClient, source, channels)
 	}
 	server.sourceRegistry = registry
+	server.setAccountInfo(accountInfo)
 	server.tenantUserID = userID
 	server.adminSettingsFrom = r.shared
 	server.relay = r.shared.relay

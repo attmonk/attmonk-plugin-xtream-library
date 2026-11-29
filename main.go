@@ -170,7 +170,8 @@ func main() {
 	settingsProvider := func() config.Settings {
 		return settingsWithRegisteredSources(settings.Get(), sourceRegistry)
 	}
-	service := app.NewService(app.Dependencies{Store: store, SnapshotStorage: snapshotStorage})
+	accountInfo := cache.NewFileAccountInfoStore(cache.DefaultAccountInfoFile)
+	service := app.NewService(app.Dependencies{Store: store, SnapshotStorage: snapshotStorage, AccountInfo: accountInfo})
 	if store.Current().Guide == nil && store.Current().ProgramCount() > 0 {
 		go func() {
 			if err := store.Persist(); err != nil {
@@ -180,7 +181,7 @@ func main() {
 	}
 	coordinator := pluginimpl.NewRefreshCoordinator(service)
 
-	shared := pluginimpl.NewHTTPRoutesServerWithCoordinatorAndAdminSettingsFile(store, settingsProvider, coordinator, "")
+	shared := pluginimpl.NewHTTPRoutesServerWithCoordinatorAndAdminSettingsFile(store, settingsProvider, coordinator, "").WithAccountInfo(accountInfo)
 	// Per-user tenants start from the admin's runtime settings but never see
 	// the admin's source registry.
 	router := pluginimpl.NewTenantRouter(shared, settings.Get, "")

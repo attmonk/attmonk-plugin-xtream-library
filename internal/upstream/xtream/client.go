@@ -43,23 +43,29 @@ func NewClientWithHTTP(baseURL, username, password string, httpClient *http.Clie
 }
 
 func (c *Client) TestConnection(ctx context.Context) error {
+	_, err := c.Authenticate(ctx)
+	return err
+}
+
+// Authenticate is the account login call (player_api.php with no action). It
+// checks the credentials and, from the same response, reports the account's
+// expiry date and connection counts, so reading them costs no extra request.
+// A rejected account returns an error and no info.
+func (c *Client) Authenticate(ctx context.Context) (AccountInfo, error) {
 	var payload struct {
-		UserInfo struct {
-			Auth   json.RawMessage `json:"auth"`
-			Status string          `json:"status"`
-		} `json:"user_info"`
+		UserInfo UserInfo `json:"user_info"`
 	}
 	if err := c.getJSON(ctx, "", nil, &payload); err != nil {
-		return fmt.Errorf("check account authentication: %w", err)
+		return AccountInfo{}, fmt.Errorf("check account authentication: %w", err)
 	}
 	if !xtreamAuthAccepted(payload.UserInfo.Auth) {
 		status := strings.TrimSpace(payload.UserInfo.Status)
 		if status != "" {
-			return fmt.Errorf("provider rejected credentials (account status %s)", status)
+			return AccountInfo{}, fmt.Errorf("provider rejected credentials (account status %s)", status)
 		}
-		return fmt.Errorf("provider rejected credentials")
+		return AccountInfo{}, fmt.Errorf("provider rejected credentials")
 	}
-	return nil
+	return payload.UserInfo.AccountInfo(), nil
 }
 
 func xtreamAuthAccepted(value json.RawMessage) bool {

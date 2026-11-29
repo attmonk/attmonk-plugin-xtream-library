@@ -888,6 +888,10 @@ video { width: 100%; aspect-ratio: 16 / 9; background: var(--player-bg); border:
 .source-account-fields input { min-width: 0; min-height: 2.45rem; border: 1px solid var(--line); border-radius: 0.5rem; background: transparent; color: var(--text); padding: 0 0.65rem; }
 .source-account-fields input:read-only { opacity: 0.65; }
 .source-account-controls label { display: flex; align-items: center; gap: 0.45rem; color: var(--muted); font-size: 0.72rem; font-weight: 700; }
+.source-account-info { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; color: var(--muted); font-size: 0.72rem; font-weight: 700; line-height: 1.45; }
+.account-expiry.is-expiring, .source-account-alert.is-expiring { color: var(--warn); }
+.account-expiry.is-expired, .source-account-alert.is-expired { color: var(--danger); }
+.source-account-alert { font-size: 0.68rem; font-weight: 700; white-space: normal; }
 .source-account-add-action { justify-content: flex-start; margin-top: 0.8rem; }
 @container (max-width: 65rem) {
   .source-table-head, .source-table-row { min-width: 0; grid-template-columns: minmax(10rem, 1.25fr) 6.5rem 4.5rem 4.5rem 5.25rem minmax(18rem, auto); }

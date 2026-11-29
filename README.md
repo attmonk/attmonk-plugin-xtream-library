@@ -64,6 +64,22 @@ released when playback stops or its heartbeat expires. Each Multiview tile
 uses one lease. These counters cover Xtream for Silo sessions only; they cannot see
 connections created outside this plugin.
 
+**Provider account info.** Each refresh reads an account's expiry date,
+`max_connections` and `active_cons` from the provider's login response
+(`player_api.php` with no action), one request per enabled account. They are
+kept as sync state, apart from the sealed credentials, and shown on the Sources
+tab. An account that expires within 7 days is flagged and an expired one is
+marked expired. An account's stream limit is the value you set; while it is 0
+the provider's `max_connections` applies, and the account row says which one is
+in effect. A sync never changes a limit you set. This changes earlier behaviour,
+where 0 meant unlimited: an account the provider reports as one connection now
+plays one stream at a time, so a second tab or device waits until the first
+stops. Set a limit to override the provider's value. Multiview holds its tile count
+to the sum of those limits over enabled accounts, and keeps its usual limit
+while any enabled account has no known limit. With per-user providers each
+user's accounts get their own info, in their own sealed file, and no user sees
+another's or the admin's.
+
 ## Guide refreshes
 
 - Sports preparation reuses an indexed guide cache, returns within the route deadline, and refreshes slow guide fallbacks in the background.

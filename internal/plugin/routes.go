@@ -62,16 +62,20 @@ type HTTPRoutesServer struct {
 	profileWarmLastUnix int64
 	relay               *hlsRelay
 	accountPool         *accountPool
-	sportsProvider      sportsProvider
-	sportsCache         sportsEventCache
-	sportsMu            sync.Mutex
-	sportsStats         footballStatsCache
-	sportsGuide         sportsGuideCache
-	sportsPrepared      sportsPreparedCache
-	sportsPreparedMu    sync.Mutex
-	sportsImages        *sportsImageCache
-	guideIndex          guideIndexCache
-	livetvGuideFill     livetvGuideFill
+	// accountInfo holds what each provider last reported about this server's
+	// accounts. One store per server, so a tenant never reads another's.
+	accountInfo      *cache.AccountInfoStore
+	clock            func() time.Time
+	sportsProvider   sportsProvider
+	sportsCache      sportsEventCache
+	sportsMu         sync.Mutex
+	sportsStats      footballStatsCache
+	sportsGuide      sportsGuideCache
+	sportsPrepared   sportsPreparedCache
+	sportsPreparedMu sync.Mutex
+	sportsImages     *sportsImageCache
+	guideIndex       guideIndexCache
+	livetvGuideFill  livetvGuideFill
 	// tenantUserID is set on a per-user tenant server (see TenantRouter); it
 	// is the only Silo user whose requests ever reach that server.
 	tenantUserID string
@@ -122,6 +126,7 @@ func NewHTTPRoutesServerWithCoordinatorAndAdminSettingsFile(store *cache.Store, 
 
 func newHTTPRoutesServer(store *cache.Store, settingsProvider func() config.Settings, syncer catalogSyncer) *HTTPRoutesServer {
 	server := &HTTPRoutesServer{store: store, settingsProvider: settingsProvider, sourceRegistry: config.NewSourceRegistry(""), relay: newHLSRelay(), accountPool: newAccountPool(nil)}
+	server.setAccountInfo(cache.NewAccountInfoStore())
 	server.sourceEPGTester = testAlternateEPGSource
 	server.sportsProvider = newSportarrSportsProvider(&http.Client{Timeout: 8 * time.Second})
 	server.sportsImages = newSportsImageCache(defaultSportsImageCacheDir, secureSportsImageHTTPClient())
@@ -241,12 +246,15 @@ type AppCapabilities struct {
 }
 
 type AppPayload struct {
-	SourceMultiviewLimits map[string]int   `json:"sourceMultiviewLimits,omitempty"`
-	Status                HealthPayload    `json:"status"`
-	Source                model.Source     `json:"source"`
-	Channels              []PublicChannel  `json:"channels"`
-	Categories            []model.Category `json:"categories"`
-	Capabilities          AppCapabilities  `json:"capabilities"`
+	SourceMultiviewLimits map[string]int `json:"sourceMultiviewLimits,omitempty"`
+	// ConnectionBudget is how many streams the enabled providers allow at once
+	// (0 when unknown). It is a single number: no accounts or credentials.
+	ConnectionBudget int              `json:"connectionBudget,omitempty"`
+	Status           HealthPayload    `json:"status"`
+	Source           model.Source     `json:"source"`
+	Channels         []PublicChannel  `json:"channels"`
+	Categories       []model.Category `json:"categories"`
+	Capabilities     AppCapabilities  `json:"capabilities"`
 	// IsAdmin mirrors the host-stamped X-Silo-User-Role header so the UI can
 	// hide admin-only controls (force refresh). The server enforces those
 	// routes independently.
@@ -730,6 +738,7 @@ func (s *HTTPRoutesServer) buildAppPayload(request *pluginv1.HandleHTTPRequest) 
 		UserSources:           s.tenantUserID != "",
 		SourcesConfigured:     s.tenantUserID == "" || s.tenantHasSources(),
 		SourceMultiviewLimits: s.sourceMultiviewLimits(),
+		ConnectionBudget:      s.connectionBudget(),
 	}
 }
 
@@ -739,28 +748,20 @@ func (s *HTTPRoutesServer) sourceMultiviewLimits() map[string]int {
 	if s.sourceRegistry == nil || s.settingsProvider == nil {
 		return nil
 	}
-	sources, err := s.mutableSourceRegistry()
-	if err != nil {
+	if _, err := s.mutableSourceRegistry(); err != nil {
 		return nil
 	}
+	sources := s.enabledSources()
 	limits := make(map[string]int, len(sources))
 	for _, source := range sources {
-		if !source.Enabled {
-			continue
+		// Unknown limits keep the default of four; known ones cap it.
+		capacity, known := source.ConnectionBudget(func(account config.XtreamAccount) int {
+			return s.providerMaxConnections(source, account)
+		})
+		if !known {
+			capacity = 4
 		}
-		capacity := 0
-		for _, account := range source.EffectivePlaybackAccounts() {
-			if account.ConnectionLimit <= 0 {
-				capacity = 4
-				break
-			}
-			capacity += min(account.ConnectionLimit, 4)
-			if capacity >= 4 {
-				capacity = 4
-				break
-			}
-		}
-		limits["xtream-source:"+source.ID] = capacity
+		limits["xtream-source:"+source.ID] = min(capacity, 4)
 	}
 	return limits
 }
@@ -1153,6 +1154,11 @@ type adminAccountPayload struct {
 	ConnectionLimit    int    `json:"connectionLimit,omitempty"`
 	ActiveConnections  int    `json:"activeConnections"`
 	PasswordConfigured bool   `json:"passwordConfigured"`
+	// Provider details are output only; a client may send them back but they
+	// are never read. ConnectionLimit above stays the admin's own value.
+	accountInfoView
+	EffectiveConnectionLimit int    `json:"effectiveConnectionLimit,omitempty"`
+	ConnectionLimitSource    string `json:"connectionLimitSource,omitempty"`
 }
 
 type alternateEPGTestPayload = matching.AlternateEPGCoverage
@@ -1201,6 +1207,7 @@ func (s *HTTPRoutesServer) handleAdminSources(ctx context.Context, request *plug
 		if err := s.sourceRegistry.Save(sources); err != nil {
 			return textResponse(http.StatusBadRequest, err.Error()), nil
 		}
+		s.retainAccountInfo(sources)
 		s.queueSourceRefresh()
 		return s.respondAdminSourceList(ctx)
 	}
@@ -1247,10 +1254,15 @@ func (s *HTTPRoutesServer) handleAdminSources(ctx context.Context, request *plug
 	if payload.Action == "test" {
 		testCtx, cancel := context.WithTimeout(ctx, adminSourceConnectionTestTimeout)
 		defer cancel()
-		if err := s.xtreamClient(candidate.BaseURL, candidate.Username, candidate.Password).TestConnection(testCtx); err != nil {
+		info, err := s.xtreamClient(candidate.BaseURL, candidate.Username, candidate.Password).Authenticate(testCtx)
+		if err != nil {
 			return textResponse(http.StatusBadGateway, "connection test failed: "+err.Error()), nil
 		}
-		return s.respondJSON(http.StatusOK, map[string]any{"connected": true})
+		result := adminTestResult{Connected: true, accountInfoView: newAccountInfoView(info.ExpiresUnix, info.MaxConnections, info.ActiveConnections, s.now().Unix(), s.now().Unix())}
+		if catalog, ok := candidate.EffectiveCatalogAccount(); ok && index >= 0 {
+			s.recordTestedAccount(sources, candidate, catalog, info)
+		}
+		return s.respondJSON(http.StatusOK, result)
 	}
 	if payload.Action == "test_account" {
 		accountID := config.NormalizeSourceID(payload.AccountID)
@@ -1268,10 +1280,14 @@ func (s *HTTPRoutesServer) handleAdminSources(ctx context.Context, request *plug
 		}
 		testCtx, cancel := context.WithTimeout(ctx, adminSourceConnectionTestTimeout)
 		defer cancel()
-		if err := s.xtreamClient(candidate.BaseURL, account.Username, account.Password).TestConnection(testCtx); err != nil {
+		info, err := s.xtreamClient(candidate.BaseURL, account.Username, account.Password).Authenticate(testCtx)
+		if err != nil {
 			return textResponse(http.StatusBadGateway, "account test failed: "+err.Error()), nil
 		}
-		return s.respondJSON(http.StatusOK, map[string]any{"connected": true, "compatible": true, "accountId": account.ID})
+		if index >= 0 {
+			s.recordTestedAccount(sources, candidate, account, info)
+		}
+		return s.respondJSON(http.StatusOK, adminTestResult{Connected: true, Compatible: true, AccountID: account.ID, accountInfoView: newAccountInfoView(info.ExpiresUnix, info.MaxConnections, info.ActiveConnections, s.now().Unix(), s.now().Unix())})
 	}
 	if payload.Action == "test_epg" {
 		if !candidate.AlternateEPGEnabled {
@@ -1299,8 +1315,18 @@ func (s *HTTPRoutesServer) handleAdminSources(ctx context.Context, request *plug
 	if err := s.sourceRegistry.Save(sources); err != nil {
 		return textResponse(http.StatusBadRequest, err.Error()), nil
 	}
+	s.retainAccountInfo(sources)
 	s.queueSourceRefresh()
 	return s.respondAdminSourceList(ctx)
+}
+
+// adminTestResult is the answer to a connection or account test. The embedded
+// provider details are numbers and a status only.
+type adminTestResult struct {
+	Connected  bool   `json:"connected"`
+	Compatible bool   `json:"compatible,omitempty"`
+	AccountID  string `json:"accountId,omitempty"`
+	accountInfoView
 }
 
 func (s *HTTPRoutesServer) mutableSourceRegistry() ([]config.XtreamSource, error) {
@@ -1343,7 +1369,9 @@ func (s *HTTPRoutesServer) adminSourceList(ctx context.Context) ([]adminSourcePa
 		usage := s.accountPool.Usage(source.ID)
 		accounts := make([]adminAccountPayload, 0, len(source.Accounts))
 		for _, account := range source.Accounts {
-			accounts = append(accounts, adminAccountPayload{ID: account.ID, Name: account.Name, Username: account.Username, Enabled: account.Enabled, Catalog: account.Catalog, Compatible: account.Compatible, ConnectionLimit: account.ConnectionLimit, ActiveConnections: usage[account.ID], PasswordConfigured: account.Password != ""})
+			view := s.accountInfoViewFor(source, account)
+			limit, limitSource := account.EffectiveConnectionLimit(view.ProviderMaxConnections)
+			accounts = append(accounts, adminAccountPayload{ID: account.ID, Name: account.Name, Username: account.Username, Enabled: account.Enabled, Catalog: account.Catalog, Compatible: account.Compatible, ConnectionLimit: account.ConnectionLimit, ActiveConnections: usage[account.ID], PasswordConfigured: account.Password != "", accountInfoView: view, EffectiveConnectionLimit: limit, ConnectionLimitSource: limitSource})
 		}
 		result = append(result, adminSourcePayload{ID: source.ID, Name: source.Name, BaseURL: source.BaseURL, Username: source.Username, LiveFormat: source.EffectiveLiveFormat(), HLSBufferSeconds: source.EffectiveHLSBufferSeconds(), Enabled: source.Enabled, PasswordConfigured: source.Password != "", ChannelCount: counts[source.ID], AlternateEPGEnabled: source.AlternateEPGEnabled, AlternateEPGURL: source.AlternateEPGURL, AlternateEPGPolicy: source.EffectiveAlternateEPGPolicy(), CatalogAccountID: source.CatalogAccountID, Accounts: accounts})
 	}

@@ -56,9 +56,13 @@ type Dependencies struct {
 	// HTTPClient, when set, replaces the default client for provider and
 	// XMLTV requests. Per-user providers set a restricted one.
 	HTTPClient *http.Client
+	// AccountInfo, when set, receives each enabled account's expiry date and
+	// connection counts during an Xtream sync. One store per tenant.
+	AccountInfo *cache.AccountInfoStore
 }
 
 type Service struct {
+	accountInfo        *cache.AccountInfoStore
 	store              *cache.Store
 	xtreamFactory      func(baseURL, username, password string) XtreamClient
 	dispatcharrFactory func(settings config.Settings) DispatcharrClient
@@ -137,7 +141,7 @@ func NewService(deps Dependencies) *Service {
 	}
 
 	store.SetStorage(deps.SnapshotStorage)
-	return &Service{store: store, xtreamFactory: factory, dispatcharrFactory: dispatcharrFactory, fetchURL: fetcher, openURL: opener}
+	return &Service{accountInfo: deps.AccountInfo, store: store, xtreamFactory: factory, dispatcharrFactory: dispatcharrFactory, fetchURL: fetcher, openURL: opener}
 }
 
 // fetchXMLTV streams an XMLTV document from rawURL, decoding it token by token
