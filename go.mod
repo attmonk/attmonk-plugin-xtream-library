@@ -3,7 +3,7 @@ module github.com/attmonk/attmonk-plugin-xtream-library
 go 1.26.0
 
 require (
-	github.com/Silo-Server/silo-plugin-sdk v0.36.0
+	github.com/Silo-Server/silo-plugin-sdk v0.37.0
 	github.com/attmonk/silo-plugins v0.1.20
 	golang.org/x/text v0.41.0
 	google.golang.org/grpc v1.83.2
