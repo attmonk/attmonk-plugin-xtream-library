@@ -105,7 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-dist
-          sha256sum * | sort -k2 > checksums.txt
+          sha256sum -- * | sort -k2 > checksums.txt
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -123,4 +123,5 @@ jobs:
       display-name: Xtream for Silo
       asset-prefix: xtream-{version}-
       replace-old: false
+      sync-manifest: true
     secrets: inherit
