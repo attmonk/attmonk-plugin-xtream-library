@@ -2964,6 +2964,16 @@ document.addEventListener("click", function(event) {
     rerenderSourceManager();
     return;
   }
+  if (event.target.closest("[data-direct-url-review]")) {
+    event.preventDefault();
+    reviewDirectURLSetting();
+    return;
+  }
+  if (event.target.closest("[data-direct-url-dismiss]")) {
+    event.preventDefault();
+    dismissDirectURLBanner();
+    return;
+  }
   const adminTab = event.target.closest("[data-admin-tab]");
   if (adminTab) {
     event.preventDefault();

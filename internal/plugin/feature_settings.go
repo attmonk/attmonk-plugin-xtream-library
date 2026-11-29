@@ -12,6 +12,7 @@ func (s *HTTPRoutesServer) adminSettingsPayload() map[string]any {
 	if s == nil || s.store == nil {
 		return settings
 	}
+	s.ensureDirectURLStart()
 	if !s.store.HasAdminSettings() && s.adminStorage != nil {
 		if saved, ok, err := s.adminStorage.Load(); err == nil && ok {
 			s.store.SetAdminSettings(saved)

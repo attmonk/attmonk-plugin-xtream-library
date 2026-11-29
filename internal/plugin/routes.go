@@ -81,6 +81,11 @@ type HTTPRoutesServer struct {
 	// adminSettingsFrom, on a tenant, is the shared server that owns the
 	// admin's settings.
 	adminSettingsFrom *HTTPRoutesServer
+	// The first-run direct-URL default (direct_url_upgrade.go): applied once it succeeds,
+	// retried after directURLRetryAt when it fails.
+	directURLMu      sync.Mutex
+	directURLDone    bool
+	directURLRetryAt time.Time
 }
 
 type catalogSyncer interface {
@@ -367,6 +372,8 @@ func (s *HTTPRoutesServer) Handle(ctx context.Context, request *pluginv1.HandleH
 		return s.handlePreferences(request)
 	case "/dispatcharr/api/admin-settings":
 		return s.handleAdminSettings(ctx, request)
+	case "/dispatcharr/api/admin-settings/direct-url-banner":
+		return s.handleDismissDirectURLBanner(request)
 	case "/dispatcharr/api/my-sources":
 		if s.tenantUserID == "" {
 			return textResponse(http.StatusNotFound, "per-user providers are turned off"), nil
@@ -1115,6 +1122,7 @@ func (s *HTTPRoutesServer) handleAdminSettings(ctx context.Context, request *plu
 		return textResponse(http.StatusForbidden, "Silo administrator access is required"), nil
 	}
 	if request.GetMethod() != http.MethodPost {
+		s.ensureDirectURLStart()
 		if s.adminStorage != nil {
 			saved, ok, err := s.adminStorage.Load()
 			if err != nil {
@@ -1139,6 +1147,12 @@ func (s *HTTPRoutesServer) handleAdminSettings(ctx context.Context, request *plu
 	var payload map[string]any
 	if err := json.Unmarshal(request.GetBody(), &payload); err != nil {
 		return textResponse(http.StatusBadRequest, "invalid admin settings payload"), nil
+	}
+	// A save can clear the direct-URL banner but never raise it, so a tab loaded before another
+	// admin dismissed it can't bring it back. The first-run default is applied before reading.
+	s.ensureDirectURLStart()
+	if !s.storedBannerPending() {
+		payload[directURLBannerPendingKey] = false
 	}
 	normalized := normalizeAdminSettingsPayload(payload)
 	encoded, err := json.Marshal(normalized)

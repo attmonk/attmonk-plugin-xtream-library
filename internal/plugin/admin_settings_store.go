@@ -197,6 +197,7 @@ func normalizeAdminSettingsPayload(payload map[string]any) map[string]any {
 		"ecmURL":                         ecmURL,
 		"allowRecordingsByDefault":       allowRecordingsByDefault,
 		allowDirectProviderURLsKey:       allowDirectProviderURLs,
+		directURLBannerPendingKey:        payload[directURLBannerPendingKey] == true && allowDirectProviderURLs,
 		"sportsFirstPlayerEnabled":       sportsFirstPlayerEnabled,
 		"liveRewindEnabled":              liveRewindEnabled,
 		"liveRewindCacheGB":              liveRewindCacheGB,
