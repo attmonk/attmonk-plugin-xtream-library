@@ -306,3 +306,35 @@ func TestProviderRoutesStillRelayHLSAndRedirectCredentialFreeURLs(t *testing.T) 
 		t.Fatalf("credential-free URL should redirect, got %d %v", open.GetStatusCode(), err)
 	}
 }
+
+func TestPrivateProviderHLSCannotTrustASealedInternalOrigin(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, "#EXTM3U\n#EXTINF:2,\nsegment.ts\n")
+	}))
+	defer upstream.Close()
+	server := providerRouteTestServer(t, upstream.URL)
+	server.tenantUserID = "7"
+	target := upstream.URL + "/live/demo/secret/1001.m3u8"
+	for _, resume := range []bool{false, true} {
+		t.Run(fmt.Sprint(resume), func(t *testing.T) {
+			var response *pluginv1.HandleHTTPResponse
+			var err error
+			if resume {
+				token, tokenErr := server.relay.register(target, urlHost(target))
+				if tokenErr != nil {
+					t.Fatal(tokenErr)
+				}
+				query, _ := structpb.NewStruct(map[string]any{"relay_token": token})
+				response, err = server.Handle(t.Context(), &pluginv1.HandleHTTPRequest{Method: http.MethodGet, Path: "/xtream/stream", Query: query})
+			} else {
+				response, err = server.serveProviderStream(t.Context(), target, &pluginv1.HandleHTTPRequest{Method: http.MethodGet})
+			}
+			if err != nil || response.GetStatusCode() != http.StatusBadGateway || hits.Load() != 0 {
+				t.Fatalf("private provider bypassed destination policy: status=%d hits=%d err=%v", response.GetStatusCode(), hits.Load(), err)
+			}
+		})
+	}
+}

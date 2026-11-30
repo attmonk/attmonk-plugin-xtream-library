@@ -339,7 +339,7 @@ func (s *HTTPRoutesServer) Handle(ctx context.Context, request *pluginv1.HandleH
 	case "/dispatcharr/api/guide/ping":
 		return s.handleGuidePing(ctx, request)
 	case "/dispatcharr/image":
-		return s.relay.resume(ctx, queryValue(request, "relay_token"), s.relayConfiguredHosts(), request)
+		return s.relay.resume(ctx, s.tenantUserID != "", queryValue(request, "relay_token"), s.relayConfiguredHosts(), request)
 	case "/dispatcharr/api/categories":
 		s.ensureCatalogHydrated(ctx)
 		return s.respondJSON(http.StatusOK, s.categoriesPayload())
@@ -401,7 +401,7 @@ func (s *HTTPRoutesServer) Handle(ctx context.Context, request *pluginv1.HandleH
 		return s.handleWatchStop(request)
 	case "/dispatcharr/stream":
 		if relayToken := queryValue(request, "relay_token"); relayToken != "" {
-			return s.relay.resume(ctx, relayToken, s.relayConfiguredHosts(), request)
+			return s.relay.resume(ctx, s.tenantUserID != "", relayToken, s.relayConfiguredHosts(), request)
 		}
 		s.ensureCatalogHydrated(ctx)
 		channelID := queryValue(request, "channel_id")
@@ -414,7 +414,7 @@ func (s *HTTPRoutesServer) Handle(ctx context.Context, request *pluginv1.HandleH
 		}
 		streamURL = appendPlaybackQuery(streamURL, request)
 		if strings.HasPrefix(channelID, "xtream:") && publicStreamFormat(streamURL) == "hls" {
-			return s.relay.start(ctx, streamURL, s.relayConfiguredHosts(), request)
+			return s.relay.start(ctx, s.tenantUserID != "", streamURL, s.relayConfiguredHosts(), request)
 		}
 		return s.serveProviderStream(ctx, streamURL, request)
 	case "/dispatcharr/vod/stream":

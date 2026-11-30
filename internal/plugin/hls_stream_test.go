@@ -48,7 +48,7 @@ func TestHLSMediaStreamsBeforeCompletionBeyondBufferedLimit(t *testing.T) {
 	}
 	ready := make(chan result, 1)
 	go func() {
-		out, err := relay.start(ctx, upstream.URL+"/segment.ts?token=private", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
+		out, err := relay.start(ctx, false, upstream.URL+"/segment.ts?token=private", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
 		ready <- result{out, err}
 	}()
 	var out *pluginv1.HandleHTTPResponse
@@ -100,7 +100,7 @@ func TestHLSRangeHeaderNamesAreCaseInsensitive(t *testing.T) {
 			relay := newHLSRelay()
 			t.Cleanup(relay.Close)
 			relay.keyPath = filepath.Join(t.TempDir(), "relay.key")
-			out, err := relay.start(t.Context(), upstream.URL+"/segment.ts", nil, &pluginv1.HandleHTTPRequest{Method: "GET", Headers: map[string]string{key: "bytes=2-4"}})
+			out, err := relay.start(t.Context(), false, upstream.URL+"/segment.ts", nil, &pluginv1.HandleHTTPRequest{Method: "GET", Headers: map[string]string{key: "bytes=2-4"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +135,7 @@ func TestHLSStreamDisconnectAndShutdownReleaseProvider(t *testing.T) {
 			defer upstream.Close()
 			relay := newHLSRelay()
 			defer relay.Close()
-			out, err := relay.start(t.Context(), upstream.URL+"/segment.ts", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
+			out, err := relay.start(t.Context(), false, upstream.URL+"/segment.ts", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
 			if err != nil || out.GetStatusCode() != 200 {
 				t.Fatalf("start: %v %v", out, err)
 			}
@@ -174,7 +174,7 @@ func TestHLSHeadUsesOneShotTicketAndPreservesLength(t *testing.T) {
 	defer upstream.Close()
 	relay := newHLSRelay()
 	defer relay.Close()
-	out, err := relay.start(t.Context(), upstream.URL+"/segment.mp4", nil, &pluginv1.HandleHTTPRequest{Method: "HEAD"})
+	out, err := relay.start(t.Context(), false, upstream.URL+"/segment.mp4", nil, &pluginv1.HandleHTTPRequest{Method: "HEAD"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestHLSFailuresPreserveSafeHeadersThroughRPC(t *testing.T) {
 			defer upstream.Close()
 			relay := newHLSRelay()
 			defer relay.Close()
-			out, err := relay.start(t.Context(), upstream.URL+"/segment.ts", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
+			out, err := relay.start(t.Context(), false, upstream.URL+"/segment.ts", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
 			if err != nil || int(out.GetStatusCode()) != status || strings.Contains(string(out.GetBody()), "private") || headerValue(out.GetHeaders(), "Set-Cookie") != "" {
 				t.Fatalf("error response: %v %v", out, err)
 			}
@@ -240,7 +240,7 @@ func TestHLSManifestSniffingAndSizeLimit(t *testing.T) {
 			relay := newHLSRelay()
 			defer relay.Close()
 			relay.keyPath = filepath.Join(t.TempDir(), "relay.key")
-			out, err := relay.start(t.Context(), upstream.URL+"/opaque", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
+			out, err := relay.start(t.Context(), false, upstream.URL+"/opaque", nil, &pluginv1.HandleHTTPRequest{Method: "GET"})
 			if err != nil {
 				t.Fatal(err)
 			}

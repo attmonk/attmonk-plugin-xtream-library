@@ -203,7 +203,7 @@ func (r *TenantRouter) persistedTenants() []*tenant {
 
 var legacyGuideImports = make(chan struct{}, 2)
 
-// Close releases the per-account generated guide stores at shutdown.
+// Close releases media and per-account stores at shutdown.
 func (r *TenantRouter) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -211,7 +211,6 @@ func (r *TenantRouter) Close() {
 	r.shared.relay.Close()
 	for _, t := range r.tenants {
 		t.server.closeRefresh()
-		t.server.relay.Close()
 		_ = t.server.store.Close()
 	}
 }

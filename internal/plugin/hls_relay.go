@@ -168,16 +168,26 @@ func (r *hlsRelay) signingKey() ([]byte, error) {
 	return data, nil
 }
 
-// start relays a catalog-resolved stream URL. That URL is trusted, so its host
-// becomes the origin for every reference minted from the manifest.
-func (r *hlsRelay) start(ctx context.Context, rawURL string, configuredHosts []string, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
-	return r.fetch(ctx, rawURL, urlHost(rawURL), configuredHosts, request)
+// Shared catalogs may trust their starting host; private providers always
+// recheck public addresses, including tokens minted before the policy changed.
+func (r *hlsRelay) start(ctx context.Context, publicOnly bool, rawURL string, configuredHosts []string, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
+	origin := ""
+	if publicOnly {
+		configuredHosts = nil
+	} else {
+		origin = urlHost(rawURL)
+	}
+	return r.fetch(ctx, rawURL, origin, configuredHosts, request)
 }
 
-func (r *hlsRelay) resume(ctx context.Context, token string, configuredHosts []string, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
+func (r *hlsRelay) resume(ctx context.Context, publicOnly bool, token string, configuredHosts []string, request *pluginv1.HandleHTTPRequest) (*pluginv1.HandleHTTPResponse, error) {
 	rawURL, origin, ok := r.target(token)
 	if !ok {
 		return textResponse(http.StatusGone, "relay token expired"), nil
+	}
+	if publicOnly {
+		origin = ""
+		configuredHosts = nil
 	}
 	return r.fetch(ctx, rawURL, origin, configuredHosts, request)
 }
@@ -523,7 +533,7 @@ func (s *HTTPRoutesServer) serveProviderStream(ctx context.Context, streamURL st
 		return redirectResponse(streamURL), nil
 	}
 	if publicStreamFormat(streamURL) == "hls" {
-		return s.relay.start(ctx, streamURL, s.relayConfiguredHosts(), request)
+		return s.relay.start(ctx, s.tenantUserID != "", streamURL, s.relayConfiguredHosts(), request)
 	}
 	return s.respondJSON(http.StatusUnprocessableEntity, map[string]any{"ok": false, "code": streamRequiresRelayCode, "error": streamRequiresRelayMessage})
 }
