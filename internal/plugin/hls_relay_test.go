@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,6 +45,22 @@ func relayFollow(t *testing.T, server *HTTPRoutesServer, line string) *pluginv1.
 	if err != nil {
 		t.Fatalf("relay follow: %v", err)
 	}
+	if target := headerValue(response.GetHeaders(), "X-Silo-Relay-URL"); target != "" {
+		stream, err := (&http.Client{Timeout: 5 * time.Second}).Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stream.Body.Close()
+		body, err := io.ReadAll(stream.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := make(map[string]string)
+		for name := range stream.Header {
+			headers[name] = stream.Header.Get(name)
+		}
+		return &pluginv1.HandleHTTPResponse{StatusCode: int32(stream.StatusCode), Headers: headers, Body: body}
+	}
 	return response
 }
 
@@ -77,6 +94,7 @@ func TestHLSRelayRefusesManifestReferencesToUnconfiguredInternalHosts(t *testing
 	server := NewHTTPRoutesServerWithSettings(store, func() config.Settings {
 		return config.Settings{SourceMode: config.SourceModeXtream, XtreamBaseURL: upstream.URL, XtreamUsername: "demo", XtreamPassword: "secret", XtreamLiveFormat: "m3u8", ChannelRefreshH: 24, EPGRefreshH: 24}
 	})
+	t.Cleanup(server.relay.Close)
 	server.relay.keyPath = filepath.Join(t.TempDir(), "relay.key")
 	query, _ := structpb.NewStruct(map[string]any{"channel_id": "xtream:1001"})
 	manifest, err := server.Handle(context.Background(), &pluginv1.HandleHTTPRequest{Method: http.MethodGet, Path: "/xtream/stream", Query: query})
@@ -132,6 +150,7 @@ func TestHLSRelayTrustsSealedOriginHostAcrossProcesses(t *testing.T) {
 		return config.Settings{SourceMode: config.SourceModeM3UXMLTV, M3UURL: "https://playlists.example.com/list.m3u", EPGXMLURL: "https://playlists.example.com/guide.xml", ChannelRefreshH: 24, EPGRefreshH: 24}
 	})
 	keyPath := filepath.Join(t.TempDir(), "relay.key")
+	t.Cleanup(server.relay.Close)
 	server.relay.keyPath = keyPath
 	query, _ := structpb.NewStruct(map[string]any{"channel_id": "m3u:news"})
 	manifest, err := server.Handle(context.Background(), &pluginv1.HandleHTTPRequest{Method: http.MethodGet, Path: "/xtream/stream", Query: query})
@@ -146,6 +165,7 @@ func TestHLSRelayTrustsSealedOriginHostAcrossProcesses(t *testing.T) {
 		t.Fatalf("expected one relayed segment, got %q", manifest.GetBody())
 	}
 	server.relay = newHLSRelay()
+	t.Cleanup(server.relay.Close)
 	server.relay.keyPath = keyPath
 	if segment := relayFollow(t, server, lines[0]); segment.GetStatusCode() != http.StatusOK || string(segment.GetBody()) != "lan-segment" {
 		t.Fatalf("sealed origin should allow same-host segment, got %d %q", segment.GetStatusCode(), segment.GetBody())
@@ -156,6 +176,7 @@ func TestHLSRelayLegacyTokensDecodeWithoutOrigin(t *testing.T) {
 	t.Parallel()
 
 	relay := newHLSRelay()
+	t.Cleanup(relay.Close)
 	relay.keyPath = filepath.Join(t.TempDir(), "relay.key")
 	key, err := relay.signingKey()
 	if err != nil {
@@ -222,6 +243,7 @@ func providerRouteTestServer(t *testing.T, baseURL string) *HTTPRoutesServer {
 	server := NewHTTPRoutesServerWithSettings(store, func() config.Settings {
 		return config.Settings{SourceMode: config.SourceModeXtream, XtreamBaseURL: baseURL, XtreamUsername: "demo", XtreamPassword: "secret", XtreamLiveFormat: "ts", ChannelRefreshH: 24, EPGRefreshH: 24}
 	})
+	t.Cleanup(server.relay.Close)
 	server.relay.keyPath = filepath.Join(t.TempDir(), "relay.key")
 	return server
 }

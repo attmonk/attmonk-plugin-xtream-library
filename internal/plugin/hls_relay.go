@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bufio"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -26,6 +27,7 @@ const (
 	relayTokenTTL        = 15 * time.Minute
 	relayFetchTimeout    = 30 * time.Second
 	maxRelayResponseSize = int64(32 << 20)
+	maxRelayManifestSize = int64(2 << 20)
 	defaultRelayKeyFile  = "/var/lib/continuum/plugins/silo.attmonk.xtream/relay.key"
 	// relayClientCacheLimit bounds distinct allowlists kept with warm
 	// connection pools; it only grows when origin hosts differ (M3U lineups).
@@ -47,23 +49,23 @@ var sensitiveQueryKeys = map[string]bool{
 	"api_key": true, "apikey": true, "key": true, "signature": true, "sig": true,
 }
 
-// hlsRelay fetches provider HLS manifests and segments on behalf of the
-// browser so credentialed provider URLs never leave the plugin. Manifest
-// references come from untrusted upstream content, so every fetch uses a
-// restricted client: loopback/private/link-local/multicast destinations are
-// refused at dial time unless the host is an admin-configured provider host or
-// the origin host of the stream the relay chain started from. That origin is
-// sealed into each relay token, so short-lived plugin processes can enforce
-// the same policy without shared state.
+// hlsRelay keeps provider URLs private. Every fetch enforces destination checks;
+// only admin-configured hosts and the token's sealed origin may use private IPs.
 type hlsRelay struct {
-	keyPath string
+	keyPath      string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	streamsMu    sync.Mutex
+	streams      map[string]*hlsStream
+	streamServer *http.Server
 
 	clientsMu sync.Mutex
 	clients   map[string]*http.Client
 }
 
 func newHLSRelay() *hlsRelay {
-	return &hlsRelay{keyPath: defaultRelayKeyFile}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &hlsRelay{keyPath: defaultRelayKeyFile, ctx: ctx, cancel: cancel}
 }
 
 // register seals rawURL and its trusted origin host into a relay token.
@@ -185,43 +187,86 @@ func (r *hlsRelay) fetch(ctx context.Context, rawURL, origin string, configuredH
 	if err != nil || upstreamhttp.CheckScheme(parsed.Scheme) != nil {
 		return textResponse(http.StatusBadGateway, "invalid upstream stream url"), nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	method := request.GetMethod()
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return textResponse(http.StatusMethodNotAllowed, "media requires GET or HEAD"), nil
+	}
+	fetchCtx, cancel := context.WithCancel(r.ctx)
+	stopCaller := context.AfterFunc(ctx, cancel)
+	deadline := time.AfterFunc(relayFetchTimeout, cancel)
+	streamed := false
+	defer func() {
+		stopCaller()
+		deadline.Stop()
+		if !streamed {
+			cancel()
+		}
+	}()
+	req, err := http.NewRequestWithContext(fetchCtx, method, rawURL, nil)
 	if err != nil {
 		return textResponse(http.StatusBadGateway, "invalid upstream stream url"), nil
 	}
-	if rangeHeader := request.GetHeaders()["range"]; rangeHeader != "" {
-		req.Header.Set("Range", rangeHeader)
+	if value := headerValue(request.GetHeaders(), "Range"); value != "" {
+		req.Header.Set("Range", value)
 	}
+	req.Header.Set("Accept-Encoding", "identity")
 	response, err := r.clientFor(append(append([]string(nil), configuredHosts...), origin)).Do(req)
 	if err != nil {
 		return textResponse(http.StatusBadGateway, upstreamhttp.RedactErrorURL(err).Error()), nil
 	}
-	defer response.Body.Close()
-	body, err := upstreamhttp.ReadAllLimit(response.Body, maxRelayResponseSize)
-	if err != nil {
-		return textResponse(http.StatusBadGateway, "upstream stream response is too large or unreadable"), nil
+	defer func() {
+		if !streamed {
+			response.Body.Close()
+		}
+	}()
+	if status, headers := upstreamhttp.MediaFailure(response); status != 0 {
+		out := textResponse(status, "upstream stream unavailable")
+		for name, values := range headers {
+			out.Headers[name] = strings.Join(values, ", ")
+		}
+		return out, nil
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return textResponse(http.StatusBadGateway, fmt.Sprintf("upstream stream returned status %d", response.StatusCode)), nil
+	if encoding := strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Encoding"))); encoding != "" && encoding != "identity" {
+		return textResponse(http.StatusBadGateway, "unsupported upstream stream encoding"), nil
 	}
-	contentType := response.Header.Get("Content-Type")
-	if isHLSManifest(response.Request.URL, contentType, body) {
-		body, err = r.rewriteManifest(response.Request.URL, origin, body)
-		if err != nil {
+	reader := bufio.NewReader(response.Body)
+	var prefix []byte
+	if method != http.MethodHead {
+		for size := 7; size <= 128; size++ {
+			var err error
+			prefix, err = reader.Peek(size)
+			if len(manifestText(prefix)) >= 7 || err != nil {
+				break
+			}
+			if size == 128 {
+				return textResponse(http.StatusBadGateway, "unrecognizable upstream stream"), nil
+			}
+		}
+	}
+	if method != http.MethodHead && isHLSManifest(response.Request.URL, response.Header.Get("Content-Type"), prefix) {
+		body, err := upstreamhttp.ReadAllLimit(reader, maxRelayManifestSize)
+		normalized := manifestText(body)
+		if err != nil || !strings.HasPrefix(normalized, "#EXTM3U") {
+			return textResponse(http.StatusBadGateway, "upstream HLS manifest is too large or unreadable"), nil
+		}
+		body, err = r.rewriteManifest(response.Request.URL, origin, []byte(normalized))
+		if err != nil || int64(len(body)) > maxRelayResponseSize {
 			return textResponse(http.StatusBadGateway, "unable to rewrite upstream HLS manifest"), nil
 		}
-		contentType = "application/vnd.apple.mpegurl"
+		return &pluginv1.HandleHTTPResponse{StatusCode: int32(response.StatusCode), Headers: map[string]string{"cache-control": "no-store", "content-type": "application/vnd.apple.mpegurl"}, Body: body}, nil
 	}
-	headers := map[string]string{"cache-control": "no-store", "content-type": contentType}
-	if headers["content-type"] == "" {
-		headers["content-type"] = "application/octet-stream"
+	// The host consumes the ticket after this RPC ends; its request owns cancellation.
+	target, err := r.queueStream(response, reader, cancel, method)
+	if err != nil {
+		return textResponse(http.StatusServiceUnavailable, "media relay is unavailable or busy"), nil
 	}
-	for _, name := range []string{"Accept-Ranges", "Content-Range"} {
-		if value := response.Header.Get(name); value != "" {
-			headers[strings.ToLower(name)] = value
-		}
-	}
-	return &pluginv1.HandleHTTPResponse{StatusCode: int32(response.StatusCode), Headers: headers, Body: body}, nil
+	stopCaller()
+	deadline.Stop()
+	streamed = true
+	return &pluginv1.HandleHTTPResponse{StatusCode: 200, Headers: map[string]string{"X-Silo-Relay-URL": target}}, nil
 }
 
 // clientFor returns a restricted client for the allowlist, reusing clients so
@@ -251,14 +296,21 @@ func (r *hlsRelay) clientFor(allowedHosts []string) *http.Client {
 		r.clients = map[string]*http.Client{}
 	}
 	client := upstreamhttp.NewRestricted(hosts...)
-	client.Timeout = relayFetchTimeout
+	client.Timeout = 0
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport.ResponseHeaderTimeout = relayFetchTimeout
+	}
 	r.clients[cacheKey] = client
 	return client
 }
 
 func isHLSManifest(requestURL *url.URL, contentType string, body []byte) bool {
 	contentType = strings.ToLower(contentType)
-	return strings.Contains(contentType, "mpegurl") || strings.HasSuffix(strings.ToLower(requestURL.Path), ".m3u8") || strings.HasPrefix(strings.TrimSpace(string(body)), "#EXTM3U")
+	return strings.Contains(contentType, "mpegurl") || strings.HasSuffix(strings.ToLower(requestURL.Path), ".m3u8") || strings.HasPrefix(manifestText(body), "#EXTM3U")
+}
+
+func manifestText(body []byte) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(body)), "\ufeff"))
 }
 
 func (r *hlsRelay) rewriteManifest(baseURL *url.URL, origin string, body []byte) ([]byte, error) {

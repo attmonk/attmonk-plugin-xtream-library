@@ -208,8 +208,10 @@ func (r *TenantRouter) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.shared.closeRefresh()
+	r.shared.relay.Close()
 	for _, t := range r.tenants {
 		t.server.closeRefresh()
+		t.server.relay.Close()
 		_ = t.server.store.Close()
 	}
 }

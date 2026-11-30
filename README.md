@@ -63,6 +63,8 @@ kind of account reservation as live playback.
 
 Legacy direct stream routes relay credentialed HLS, may redirect a URL without
 credentials, and otherwise return `stream_requires_relay` (422) without Location.
+HLS assets stream without buffering the full response; playlists are capped at
+2 MiB. Range and provider-busy failures retain safe range/retry hints.
 The old `allowDirectProviderURLs` and `directURLBannerPending` settings are
 ignored and removed on the next save.
 
