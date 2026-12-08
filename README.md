@@ -1,7 +1,7 @@
 # Xtream for Silo
 
 IPTV, movies, series and provider Catch-up in the ATTMonk Silo fork. Built with
-Silo Plugin SDK v0.38.0. Support belongs in this ATTMonk repository; upstream
+Silo Plugin SDK v0.40.0. Support belongs in this ATTMonk repository; upstream
 Silo does not support this integration. Dispatcharr and DVR are outside scope.
 
 ## Sources and accounts
